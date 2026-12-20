@@ -1,0 +1,135 @@
+//! Pure-Lin Post-Quantum Cryptography (PQC) library implementing:
+//! - NIST FIPS 202: SHA-3 (SHA3-256, SHA3-512) and SHAKE (SHAKE128, SHAKE256) with incremental Keccak sponge.
+//! - NIST FIPS 203: ML-KEM (ML-KEM-512, ML-KEM-768, ML-KEM-1024) key encapsulation mechanism.
+//! - NIST FIPS 204: ML-DSA (ML-DSA-44, ML-DSA-65, ML-DSA-87) digital signature algorithm.
+
+/// Converts the raw UTF-8 bytes of `s` into a `List[U8]`.
+pub fun StringToBytes(s: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < s.Len() {
+		out.Push(s.ByteAt(i))
+		i += 1
+	}
+	out
+}
+
+/// Builds a `String` from raw `bytes`.
+pub fun BytesToString(bytes: List[U8]) -> String {
+	let sb = StringBuilder.New()
+	for b in bytes {
+		sb.AppendByte(b)
+	}
+	sb.Build()
+}
+
+/// Encodes `bytes` as a lowercase hexadecimal string.
+pub fun BytesToHex(bytes: List[U8]) -> String {
+	let hex = "0123456789abcdef"
+	let sb = StringBuilder.New()
+	for b in bytes {
+		let v = b as I64
+		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt(v & 15))
+	}
+	sb.Build()
+}
+
+fun HexVal(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
+	if b >= b'A' && b <= b'F' { return (b - b'A') as I64 + 10 }
+	-1
+}
+
+/// Decodes an even-length hexadecimal string (upper or lower case) into raw bytes.
+pub fun HexToBytes(hex: String) -> List[U8] ! String {
+	if hex.Len() % 2 != 0 { return .Err("pqc: odd-length hex string") }
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < hex.Len() {
+		let hi = HexVal(hex.ByteAt(i))
+		let lo = HexVal(hex.ByteAt(i + 1))
+		if hi < 0 || lo < 0 { return .Err("pqc: invalid hex digit") }
+		out.Push((hi << 4 | lo) as U8)
+		i += 2
+	}
+	.Ok(out)
+}
+
+/// Compares two byte lists in constant time without early-exit branches on content differences.
+pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var diff: U8 = 0 as U8
+	var i: I64 = 0
+	for i < a.Len() {
+		diff = diff | a[i] ^ b[i]
+		i += 1
+	}
+	diff == 0 as U8
+}
+
+/// Constant-time conditional selection between two equal-length byte lists.
+/// Returns `a` if `selectA` is true, or `b` if `selectA` is false.
+pub fun ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8] {
+	let n = a.Len()
+	let maskA: U8 = if selectA { 0xFF as U8 } else { 0x00 as U8 }
+	let maskB: U8 = maskA ^ 0xFF as U8
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < n {
+		let bv = if i < b.Len() { b[i] } else { 0 as U8 }
+		out.Push(a[i] & maskA | bv & maskB)
+		i += 1
+	}
+	out
+}
+
+/// Constant-time check returning `true` iff `a` and `b` have identical bytes,
+/// returning `onEqual` when equal and `onDiff` otherwise without branching on content.
+fun ConstantTimeEqSelect(a: List[U8], b: List[U8], onEqual: List[U8], onDiff: List[U8]) -> List[U8] {
+	var diff: U32 = 0 as U32
+	if a.Len() != b.Len() {
+		diff = 1 as U32
+	} else {
+		var i: I64 = 0
+		for i < a.Len() {
+			diff = diff | (a[i] ^ b[i]) as U32
+			i += 1
+		}
+	}
+	// If diff == 0, isZeroMask == 0xFF; otherwise 0x00.
+	// Note: (0 - diff) has high bit 1 iff diff != 0 for U32 in [0, 255].
+	let nonZeroBit = (diff | 0 as U32 - diff) >> 31 as U32 & 1 as U32
+	let maskDiff = (0 as U32 - nonZeroBit) as U8
+	let maskEq = maskDiff ^ 0xFF as U8
+	let n = onEqual.Len()
+	let out: List[U8] = []
+	var j: I64 = 0
+	for j < n {
+		out.Push(onEqual[j] & maskEq | onDiff[j] & maskDiff)
+		j += 1
+	}
+	out
+}
+
+fun SliceBytes(data: List[U8], start: I64, end: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i = start
+	for i < end {
+		out.Push(data[i])
+		i += 1
+	}
+	out
+}
+
+fun ConcatBytes(a: List[U8], b: List[U8]) -> List[U8] {
+	let out: List[U8] = []
+	for x in a {
+		out.Push(x)
+	}
+	for x in b {
+		out.Push(x)
+	}
+	out
+}

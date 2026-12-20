@@ -1,0 +1,705 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun SeqBytes(start: I64, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push((start + i) as U8)
+		i += 1
+	}
+	out
+}
+
+fun RepeatByte(b: U8, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push(b)
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestByteHexAndConstantTimeUtils(t: ^testing.Test) {
+	let empty: List[U8] = []
+	t.Equal(BytesToHex(empty), "")
+	t.Equal(BytesToString(StringToBytes("lin-pqc-0.1.0")), "lin-pqc-0.1.0")
+
+	let raw: List[U8] = [0x00 as U8, 0xab as U8, 0xcd as U8, 0xff as U8]
+	t.Equal(BytesToHex(raw), "00abcdff")
+	let dec = match HexToBytes("00AbCdFf") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(EqualBytes(raw, dec), "mixed-case hex must match raw bytes")
+
+	if let .Ok(_) = HexToBytes("abc") {
+		t.Fail("expected error on odd-length hex")
+	}
+	if let .Ok(_) = HexToBytes("00zz") {
+		t.Fail("expected error on invalid hex digit")
+	}
+
+	let a = SeqBytes(1, 32)
+	let b = SeqBytes(100, 32)
+	t.Assert(EqualBytes(ConstantTimeSelect(true, a, b), a), "select true must return a")
+	t.Assert(EqualBytes(ConstantTimeSelect(false, a, b), b), "select false must return b")
+	t.Assert(EqualBytes(ConstantTimeEqSelect(a, a, a, b), a), "eq select equal must return onEqual")
+	t.Assert(EqualBytes(ConstantTimeEqSelect(a, b, a, b), b), "eq select diff must return onDiff")
+
+	// Verify ConstantTimeEqSelect across single-byte difference values 1, 0x80, 0xFF
+	for delta in [1, 128, 255] {
+		let c = SliceBytes(a, 0, a.Len())
+		c.Set(31, c[31] ^ delta as U8)
+		t.Assert(EqualBytes(ConstantTimeEqSelect(a, c, a, b), b), "eq select must detect single-byte diff")
+	}
+}
+
+@Test
+fun TestFips202Sha3AndShakeVectors(t: ^testing.Test) {
+	// Empty input (cross-verified against Python hashlib & Go crypto/sha3)
+	let empty: List[U8] = []
+	t.Equal(Sha3_256Hex(empty), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a")
+	t.Equal(Sha3_512Hex(empty), "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26")
+	t.Equal(Shake128Hex(empty, 64), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef263cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e2")
+	t.Equal(Shake256Hex(empty, 64), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be")
+
+	// "abc"
+	let abc = StringToBytes("abc")
+	t.Equal(Sha3_256Hex(abc), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
+	t.Equal(Sha3_512Hex(abc), "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0")
+	t.Equal(Shake128Hex(abc, 64), "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc844c50af32acd3f2cdd066568706f509bc1bdde58295dae3f891a9a0fca578378")
+	t.Equal(Shake256Hex(abc, 64), "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4")
+
+	// Multi-block input: 200 bytes of 0xA3 (crosses rate boundaries 72, 136, 168)
+	let blk200 = RepeatByte(0xA3 as U8, 200)
+	t.Equal(Sha3_256Hex(blk200), "79f38adec5c20307a98ef76e8324afbfd46cfd81b22e3973c65fa1bd9de31787")
+	t.Equal(Sha3_512Hex(blk200), "e76dfad22084a8b1467fcf2ffa58361bec7628edf5f3fdc0e4805dc48caeeca81b7c13c30adf52a3659584739a2df46be589c51ca1a4a8416df6545a1ce8ba00")
+	t.Equal(Shake128Hex(blk200, 64), "131ab8d2b594946b9c81333f9bb6e0ce75c3b93104fa3469d3917457385da037cf232ef7164a6d1eb448c8908186ad852d3f85a5cf28da1ab6fe343817197846")
+	t.Equal(Shake256Hex(blk200, 64), "cd8a920ed141aa0407a22d59288652e9d9f1a7ee0c1e7c1ca699424da84a904d2d700caae7396ece96604440577da4f3aa22aeb8857f961c4cd8e06f0ae6610b")
+
+	// Long XOF output (512 bytes > multiple sponge blocks)
+	let msg = StringToBytes("post-quantum-lin")
+	let x128 = Shake128(msg, 512)
+	let x256 = Shake256(msg, 512)
+	t.Equal(x128.Len(), 512)
+	t.Equal(x256.Len(), 512)
+	t.Equal(Sha3_256Hex(x128), "9f09f6016a4e28fa25880da11aa9d04f360f0a674a0490d9942053d4c696da2f")
+	t.Equal(BytesToHex(SliceBytes(x128, 0, 16)), "e69c2a4700e820219406c7c5464cc277")
+	t.Equal(BytesToHex(SliceBytes(x128, 496, 512)), "ae750c526d8894eccb2936ac9718e9aa")
+	t.Equal(Sha3_256Hex(x256), "80e5619dbbfb683f8b91f4e546b4c86776ddb28659abffcfdc1a5402d04f07d8")
+	t.Equal(BytesToHex(SliceBytes(x256, 0, 16)), "e51c3521ff401dc814f2317f654fa3b3")
+	t.Equal(BytesToHex(SliceBytes(x256, 496, 512)), "1e7cd84bcedfd8cd71563f3a8144d0d5")
+
+	// Incremental streaming Absorb + Squeeze must match one-shot exactly
+	var sp = KeccakSponge.NewShake128()
+	sp.Absorb(SliceBytes(msg, 0, 5))
+	sp.AbsorbByte(msg[5])
+	sp.Absorb(SliceBytes(msg, 6, msg.Len()))
+	let streamed: List[U8] = []
+	for b in sp.Squeeze(100) {
+		streamed.Push(b)
+	}
+	var k: I64 = 0
+	for k < 12 {
+		streamed.Push(sp.SqueezeByte())
+		k += 1
+	}
+	for b in sp.Squeeze(400) {
+		streamed.Push(b)
+	}
+	t.Assert(EqualBytes(streamed, x128), "incremental KeccakSponge must equal one-shot Shake128")
+}
+
+@Test
+fun TestFips203NttAndArithmetic(t: ^testing.Test) {
+	// NTT / InvNTT round-trip mod 3329
+	let poly: List[I64] = []
+	var i: I64 = 0
+	for i < 256 {
+		poly.Push((i * 137 + 42) % 3329)
+		i += 1
+	}
+	let roundTrip = MlKemInvNtt(MlKemNtt(poly))
+	i = 0
+	for i < 256 {
+		t.Equal(roundTrip[i], poly[i])
+		i += 1
+	}
+
+	// Exact integer Compress_d / Decompress_d boundaries
+	t.Equal(MlKemCompress(1, 0), 0)
+	t.Equal(MlKemCompress(1, 832), 0)
+	t.Equal(MlKemCompress(1, 833), 1)
+	t.Equal(MlKemCompress(1, 1664), 1)
+	t.Equal(MlKemCompress(1, 2496), 1)
+	t.Equal(MlKemCompress(1, 2497), 0)
+	t.Equal(MlKemDecompress(1, 0), 0)
+	t.Equal(MlKemDecompress(1, 1), 1665)
+}
+
+@Test
+fun TestFips203MlKem512Kat(t: ^testing.Test) {
+	let p = MlKemParams.MlKem512()
+	let d = SeqBytes(0x01, 32)
+	let z = SeqBytes(0x21, 32)
+	let m = SeqBytes(0x61, 32)
+	let kp = match MlKemKeyGenInternal(p, d, z) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.ek.Len(), 800)
+	t.Equal(kp.dk.Len(), 1632)
+	t.Equal(Sha3_256Hex(kp.ek), "3329395d74e475730f9d0b434e66847a599c5eacf3414d87829d531dc0557f57")
+	t.Equal(Sha3_256Hex(kp.dk), "e237e48a2ee44bc1f905580cdc1a161990062efeaf7df1e273247cde8bb6ebed")
+
+	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(enc.ciphertext.Len(), 768)
+	t.Equal(enc.sharedSecret.Len(), 32)
+	t.Equal(Sha3_256Hex(enc.ciphertext), "4e2eec9ce054e24ef23fbc2f9cef8560b26736ec0167b381caa7b55d2b4e90d8")
+	t.Equal(BytesToHex(enc.sharedSecret), "2783c4ed58cb6912743b02ce1ddfe0a014f4e46452e428dc2644a2f747f71172")
+
+	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(BytesToHex(ss), "2783c4ed58cb6912743b02ce1ddfe0a014f4e46452e428dc2644a2f747f71172")
+
+	// Tampered ciphertext triggers implicit rejection J(z || c)
+	let badCt = SliceBytes(enc.ciphertext, 0, enc.ciphertext.Len())
+	badCt.Set(0, badCt[0] ^ 0x01 as U8)
+	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(BytesToHex(ssRej), "20ea67a97632ec0ec4423b867eaca89f55cf9ba69a3848701a1a7165a9be6cdc")
+	t.Assert(!EqualBytes(ssRej, ss), "implicit rejection secret must differ from real shared secret")
+}
+
+@Test
+fun TestFips203MlKem768Kat(t: ^testing.Test) {
+	// Cross-verified bit-for-bit against Go 1.27 crypto/mlkem + mlkemtest
+	let p = MlKemParams.MlKem768()
+	let d = SeqBytes(0x00, 32)
+	let z = SeqBytes(0x20, 32)
+	let m = SeqBytes(0x40, 32)
+	let kp = match MlKemKeyGenInternal(p, d, z) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.ek.Len(), 1184)
+	t.Equal(kp.dk.Len(), 2400)
+	t.Equal(Sha3_256Hex(kp.ek), "a24e16d8f8f9383a95b77050f4d9fd2f5733eec1d63ef3c23ebf9918173669a7")
+	t.Equal(Sha3_256Hex(kp.dk), "1149f17c3c4ac6ab1e3e2d9d8bd0171355ac0fa31bb8855c48ceade874c0864b")
+
+	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(enc.ciphertext.Len(), 1088)
+	t.Equal(Sha3_256Hex(enc.ciphertext), "b4cfbd24cef67afd3764276c6980e0f88f8e9ca57f59b7f12fe1a9c1e72f4710")
+	t.Equal(BytesToHex(enc.sharedSecret), "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1")
+
+	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(BytesToHex(ss), "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1")
+
+	let badCt = SliceBytes(enc.ciphertext, 0, enc.ciphertext.Len())
+	badCt.Set(0, badCt[0] ^ 0x01 as U8)
+	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(BytesToHex(ssRej), "dcfc80c6db46ff7028e3a4398651c063ae7a42c107a6dc8cb07141861698ab92")
+}
+
+@Test
+fun TestFips203MlKem1024Kat(t: ^testing.Test) {
+	// Cross-verified bit-for-bit against Go 1.27 crypto/mlkem + mlkemtest
+	let p = MlKemParams.MlKem1024()
+	let d = SeqBytes(0x10, 32)
+	let z = SeqBytes(0x30, 32)
+	let m = SeqBytes(0x50, 32)
+	let kp = match MlKemKeyGenInternal(p, d, z) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.ek.Len(), 1568)
+	t.Equal(kp.dk.Len(), 3168)
+	t.Equal(Sha3_256Hex(kp.ek), "223ffa3db48b59a6cdede9e7996fd6bc48f7b9c7b43cb731acad445922c9f732")
+	t.Equal(Sha3_256Hex(kp.dk), "1a6cb57b6e709431b003b14e4f46942b85d47466ddd31bccf77db1c841013198")
+
+	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(enc.ciphertext.Len(), 1568)
+	t.Equal(Sha3_256Hex(enc.ciphertext), "551242b2e9e53e578a887645a9a74ad803bb4569c286b829d7b8648fd2fbe876")
+	t.Equal(BytesToHex(enc.sharedSecret), "a912739de9e601b2fb666a6ea798aa43cacf860018134a2cea87ecf399d3231f")
+
+	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Equal(BytesToHex(ss), "a912739de9e601b2fb666a6ea798aa43cacf860018134a2cea87ecf399d3231f")
+
+	let badCt = SliceBytes(enc.ciphertext, 0, enc.ciphertext.Len())
+	let lastIdx = badCt.Len() - 1
+	badCt.Set(lastIdx, badCt[lastIdx] ^ 0x80 as U8)
+	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(BytesToHex(ssRej), "06e3eb5d5398c91596d6bd3a2072d04ba696e9f018707bb401da6ab7c9f194d1")
+}
+
+@Test
+fun TestFips203ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
+	let p768 = MlKemParams.MlKem768()
+	let kp = match MlKemKeyGen(p768) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let enc = match MlKemEncaps(p768, kp.ek) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let dec = match MlKemDecaps(p768, kp.dk, enc.ciphertext) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(EqualBytes(enc.sharedSecret, dec), "randomized ML-KEM-768 round-trip failed")
+
+	// Section 7.2: Non-canonical 12-bit coefficient >= 3329 in ek must be rejected
+	let badEk = SliceBytes(kp.ek, 0, kp.ek.Len())
+	badEk.Set(0, 0xFF as U8)
+	badEk.Set(1, badEk[1] | 0x0F as U8)
+	if let .Ok(_) = MlKemEncapsInternal(p768, badEk, SeqBytes(0, 32)) {
+		t.Fail("expected FIPS 203 Section 7.2 modulus check failure")
+	}
+
+	// Section 7.2: Invalid ek length rejected
+	if let .Ok(_) = MlKemEncaps(p768, SliceBytes(kp.ek, 0, 100)) {
+		t.Fail("expected error on truncated ek")
+	}
+
+	// Section 7.3: Corrupted H(ek) hash inside dk must be rejected
+	let badDk = SliceBytes(kp.dk, 0, kp.dk.Len())
+	let hOff = 384 * p768.k + p768.ekSize
+	badDk.Set(hOff, badDk[hOff] ^ 0x01 as U8)
+	if let .Ok(_) = MlKemDecaps(p768, badDk, enc.ciphertext) {
+		t.Fail("expected FIPS 203 Section 7.3 hash check failure")
+	}
+
+	// Section 7.3: Invalid ciphertext length rejected
+	if let .Ok(_) = MlKemDecaps(p768, kp.dk, SliceBytes(enc.ciphertext, 0, 10)) {
+		t.Fail("expected error on truncated ciphertext")
+	}
+
+	// Randomized round-trips for ML-KEM-512 and ML-KEM-1024
+	for ps in [MlKemParams.MlKem512(), MlKemParams.MlKem1024()] {
+		let kpi = match MlKemKeyGen(ps) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		let enci = match MlKemEncaps(ps, kpi.ek) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		let deci = match MlKemDecaps(ps, kpi.dk, enci.ciphertext) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		t.Assert(EqualBytes(enci.sharedSecret, deci), "randomized ML-KEM round-trip failed")
+	}
+}
+
+@Test
+fun TestFips204NttRoundTrip(t: ^testing.Test) {
+	let poly: List[I64] = []
+	var i: I64 = 0
+	for i < 256 {
+		poly.Push((i * 31337 + 12345) % 8380417)
+		i += 1
+	}
+	let rt = MlDsaInvNtt(MlDsaNtt(poly))
+	i = 0
+	for i < 256 {
+		t.Equal(rt[i], poly[i])
+		i += 1
+	}
+}
+
+@Test
+fun TestFips204MlDsa44Kat(t: ^testing.Test) {
+	// Cross-verified bit-for-bit against Go 1.27 crypto/mldsa
+	let p = MlDsaParams.MlDsa44()
+	let xi = SeqBytes(0x00, 32)
+	let kp = match MlDsaKeyGenInternal(p, xi) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.pk.Len(), 1312)
+	t.Equal(kp.sk.Len(), 2560)
+	t.Equal(Sha3_256Hex(kp.pk), "373c7bf2cac5bd2a6c35933bab0fa1c951f22247e1333383fcb618822080373f")
+
+	let msg = StringToBytes("hello FIPS 204 ML-DSA-44")
+	let emptyCtx: List[U8] = []
+	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, emptyCtx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(sig.Len(), 2420)
+	t.Equal(Sha3_256Hex(sig), "3d6352d5fe6a9a751bf19fcefe6de247fe4f071a6d157e4d6ed4313e15c16f15")
+	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "a85e84a83098252244d3ddbc83cd5a76")
+
+	let ok = match MlDsaVerify(p, kp.pk, msg, sig, emptyCtx) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Assert(ok, "ML-DSA-44 KAT signature must verify")
+
+	// Tampered message must fail
+	let badMsg = StringToBytes("hello FIPS 204 ML-DSA-44!")
+	let badMsgOk = match MlDsaVerify(p, kp.pk, badMsg, sig, emptyCtx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(!badMsgOk, "tampered message must fail ML-DSA-44 verification")
+
+	// Wrong context must fail
+	let wrongCtxOk = match MlDsaVerify(p, kp.pk, msg, sig, StringToBytes("other")) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(!wrongCtxOk, "wrong context must fail ML-DSA-44 verification")
+
+	// Tampered signature byte must fail
+	let badSig = SliceBytes(sig, 0, sig.Len())
+	badSig.Set(0, badSig[0] ^ 0x01 as U8)
+	let badSigOk = match MlDsaVerify(p, kp.pk, msg, badSig, emptyCtx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(!badSigOk, "tampered signature must fail ML-DSA-44 verification")
+}
+
+@Test
+fun TestFips204MlDsa65Kat(t: ^testing.Test) {
+	// Cross-verified bit-for-bit against Go 1.27 crypto/mldsa
+	let p = MlDsaParams.MlDsa65()
+	let xi = SeqBytes(0x20, 32)
+	let kp = match MlDsaKeyGenInternal(p, xi) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.pk.Len(), 1952)
+	t.Equal(kp.sk.Len(), 4032)
+	t.Equal(Sha3_256Hex(kp.pk), "23e65797d217854bf79137806b23c2f27e92ba81fa4f118a447e236bf05527f1")
+
+	let msg = StringToBytes("hello FIPS 204 ML-DSA-65")
+	let ctx = StringToBytes("lin-pqc-ctx")
+	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(sig.Len(), 3309)
+	t.Equal(Sha3_256Hex(sig), "9fc07ff5eb86754bc514b24d9f202479bf7a8ddfccf7ed2d8bd8611cd4d3bbff")
+	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "79ca22e0279fd7e4ce9e1350dec65c0d")
+
+	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Assert(ok, "ML-DSA-65 KAT signature must verify")
+}
+
+@Test
+fun TestFips204MlDsa87Kat(t: ^testing.Test) {
+	// Cross-verified bit-for-bit against Go 1.27 crypto/mldsa
+	let p = MlDsaParams.MlDsa87()
+	let xi = SeqBytes(0x40, 32)
+	let kp = match MlDsaKeyGenInternal(p, xi) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(kp.pk.Len(), 2592)
+	t.Equal(kp.sk.Len(), 4896)
+	t.Equal(Sha3_256Hex(kp.pk), "857af0489c6af39264115a9fd11c999c5f39fcb4b9a83114747339daa46b37dd")
+
+	let msg = StringToBytes("hello FIPS 204 ML-DSA-87")
+	let ctx = StringToBytes("ctx87")
+	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(sig.Len(), 4627)
+	t.Equal(Sha3_256Hex(sig), "b25faffebb5c828f414c954b5f9345ce1e3ad2111b3905c2c6ffa1df532c5906")
+	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "6d3e10d1aa237176239f3fac638c4ee2")
+
+	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+
+	t.Assert(ok, "ML-DSA-87 KAT signature must verify")
+}
+
+@Test
+fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
+	let p44 = MlDsaParams.MlDsa44()
+	let kp = match MlDsaKeyGen(p44) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let msg = StringToBytes("hedged post-quantum signature")
+	let ctx = StringToBytes("app-v1")
+	let sig = match MlDsaSign(p44, kp.sk, msg, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let ok = match MlDsaVerify(p44, kp.pk, msg, sig, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(ok, "randomized hedged ML-DSA-44 signature must verify")
+
+	// Context > 255 bytes must return error
+	let longCtx = RepeatByte(0x41 as U8, 256)
+	if let .Ok(_) = MlDsaSign(p44, kp.sk, msg, longCtx) {
+		t.Fail("expected error on context > 255 bytes")
+	}
+	if let .Ok(_) = MlDsaVerify(p44, kp.pk, msg, sig, longCtx) {
+		t.Fail("expected error on verify context > 255 bytes")
+	}
+
+	// Malformed hint padding (non-zero trailing padding byte in hint section) must fail verify
+	let badHintSig = SliceBytes(sig, 0, sig.Len())
+	let hintOff = p44.lambdaBytes + p44.l * 32 * p44.gamma1Bits
+	let lastCount = badHintSig[hintOff + p44.omega + p44.k - 1] as I64
+	if lastCount < p44.omega {
+		badHintSig.Set(hintOff + p44.omega - 1, 0x01 as U8)
+		let badHintOk = match MlDsaVerify(p44, kp.pk, msg, badHintSig, ctx) {
+			.Ok(v) => v
+			.Err(_) => false
+		}
+		t.Assert(!badHintOk, "non-zero hint padding must fail verification")
+	}
+
+	// Oversized hint count (> omega) must fail verify
+	let overHintSig = SliceBytes(sig, 0, sig.Len())
+	overHintSig.Set(hintOff + p44.omega + p44.k - 1, (p44.omega + 1) as U8)
+	let overHintOk = match MlDsaVerify(p44, kp.pk, msg, overHintSig, ctx) {
+		.Ok(v) => v
+		.Err(_) => false
+	}
+	t.Assert(!overHintOk, "hint count > omega must fail verification")
+
+	// Non-increasing hint indices must fail verify
+	let nonIncSig = SliceBytes(sig, 0, sig.Len())
+	nonIncSig.Set(hintOff, 10 as U8)
+	nonIncSig.Set(hintOff + 1, 10 as U8)
+	nonIncSig.Set(hintOff + p44.omega, 2 as U8)
+	var hi: I64 = 1
+	for hi < p44.k {
+		nonIncSig.Set(hintOff + p44.omega + hi, 2 as U8)
+		hi += 1
+	}
+	let nonIncOk = match MlDsaVerify(p44, kp.pk, msg, nonIncSig, ctx) {
+		.Ok(v) => v
+		.Err(_) => false
+	}
+	t.Assert(!nonIncOk, "non-increasing hint indices must fail verification")
+
+	// Empty message + max 255-byte context KAT (cross-verified against Go 1.27 crypto/mldsa)
+	let xiEdge = SeqBytes(0xA0, 32)
+	let kpEdge = match MlDsaKeyGenInternal(p44, xiEdge) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(Sha3_256Hex(kpEdge.pk), "5a2144e7e2bb6ac9c940ce129a8e93b238925593256c9fe4f0e2cdf7195e6519")
+	let emptyMsg: List[U8] = []
+	let ctx255 = RepeatByte(b'Z', 255)
+	let sigEdge = match MlDsaSignDeterministic(p44, kpEdge.sk, emptyMsg, ctx255) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(Sha3_256Hex(sigEdge), "63d758134c53464f7c18e93c0a9320d3acfb42f7830f261afbdacb8741b7e91e")
+	let edgeOk = match MlDsaVerify(p44, kpEdge.pk, emptyMsg, sigEdge, ctx255) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Assert(edgeOk, "empty message + 255-byte context must verify")
+
+	// Wrong key/seed lengths rejected
+	if let .Ok(_) = MlDsaKeyGenInternal(p44, SeqBytes(0, 16)) {
+		t.Fail("expected error on 16-byte xi")
+	}
+	if let .Ok(_) = MlDsaSignInternal(p44, kp.sk, emptyMsg, SeqBytes(0, 16)) {
+		t.Fail("expected error on 16-byte rnd")
+	}
+	t.Assert(!MlDsaVerifyInternal(p44, SliceBytes(kp.pk, 0, 100), emptyMsg, sig), "truncated pk must fail verify")
+	t.Assert(!MlDsaVerifyInternal(p44, kp.pk, emptyMsg, SliceBytes(sig, 0, 100)), "truncated sig must fail verify")
+
+	// Randomized hedged round-trip for ML-DSA-65 and ML-DSA-87
+	for ps in [MlDsaParams.MlDsa65(), MlDsaParams.MlDsa87()] {
+		let kpi = match MlDsaKeyGen(ps) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		let sigi = match MlDsaSign(ps, kpi.sk, msg, ctx) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		let oki = match MlDsaVerify(ps, kpi.pk, msg, sigi, ctx) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		t.Assert(oki, "randomized ML-DSA round-trip failed")
+	}
+}

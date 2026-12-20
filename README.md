@@ -1,0 +1,185 @@
+# pqc
+
+Pure-Lin (`[pure]`, zero external dependencies) Post-Quantum Cryptography library for the [Lin](https://github.com/mogud/lin) programming language, implementing NIST's standardized post-quantum cryptographic suite:
+
+- **NIST FIPS 202**: SHA-3 (`SHA3-256`, `SHA3-512`), SHAKE (`SHAKE128`, `SHAKE256`), and incremental `KeccakSponge` (`Absorb` / `Squeeze`) over Keccak-*f*[1600].
+- **NIST FIPS 203**: **ML-KEM** (`ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`) key encapsulation mechanism with exact integer arithmetic, Barrett modular reduction, Section 7.2/7.3 input validation, and constant-time implicit rejection.
+- **NIST FIPS 204**: **ML-DSA** (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) digital signature algorithm with Montgomery-domain NTT, domain-separated context strings (`0x00 || len(ctx) || ctx || M`), hedged & deterministic signing, and strict canonical hint validation.
+
+All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 / 203 / 204 reference implementations (Python `hashlib` and Go 1.27 FIPS 140-3 `crypto/sha3`, `crypto/mlkem`, and `crypto/mldsa`).
+
+## Parameter Sizes
+
+### FIPS 203 — ML-KEM
+
+| Parameter Set | Security Category | Encapsulation Key (`ek`) | Decapsulation Key (`dk`) | Ciphertext (`ct`) | Shared Secret (`ss`) |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| `MlKemParams.MlKem512()` | 1 | 800 B | 1632 B | 768 B | 32 B |
+| `MlKemParams.MlKem768()` | 3 | 1184 B | 2400 B | 1088 B | 32 B |
+| `MlKemParams.MlKem1024()` | 5 | 1568 B | 3168 B | 1568 B | 32 B |
+
+### FIPS 204 — ML-DSA
+
+| Parameter Set | Security Category | Public Key (`pk`) | Secret Key (`sk`) | Signature (`sig`) |
+| --- | :---: | :---: | :---: | :---: |
+| `MlDsaParams.MlDsa44()` | 2 | 1312 B | 2560 B | 2420 B |
+| `MlDsaParams.MlDsa65()` | 3 | 1952 B | 4032 B | 3309 B |
+| `MlDsaParams.MlDsa87()` | 5 | 2592 B | 4896 B | 4627 B |
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/pqc" = "0.1.0"
+```
+
+```bash
+lin fetch
+```
+
+## Usage
+
+### FIPS 202 — SHA-3 & SHAKE
+
+```lin
+import pqc
+
+pub fun Main() -> I64 {
+	let data = pqc.StringToBytes("abc")
+	Println("SHA3-256: ${pqc.Sha3_256Hex(data)}")
+	Println("SHA3-512: ${pqc.Sha3_512Hex(data)}")
+	Println("SHAKE128(32): ${pqc.Shake128Hex(data, 32)}")
+	Println("SHAKE256(64): ${pqc.Shake256Hex(data, 64)}")
+
+	// Incremental sponge streaming
+	var sp = pqc.KeccakSponge.NewShake256()
+	sp.Absorb(pqc.StringToBytes("part-1:"))
+	sp.Absorb(pqc.StringToBytes("part-2"))
+	let first16 = sp.Squeeze(16)
+	let next16 = sp.Squeeze(16)
+	Println("Streamed: ${pqc.BytesToHex(first16)}${pqc.BytesToHex(next16)}")
+	0
+}
+```
+
+### FIPS 203 — ML-KEM Key Exchange
+
+```lin
+import pqc
+
+pub fun Main() -> I64 {
+	let params = pqc.MlKemParams.MlKem768()
+
+	// Receiver generates key pair using OS CSPRNG (std.rand)
+	let kp = match pqc.MlKemKeyGen(params) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("keygen error: ${e}")
+			return 1
+		}
+	}
+
+	// Sender encapsulates a 32-byte shared secret to receiver's encapsulation key
+	let enc = match pqc.MlKemEncaps(params, kp.ek) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("encaps error: ${e}")
+			return 1
+		}
+	}
+
+	// Receiver decapsulates ciphertext to recover the identical shared secret
+	let ss = match pqc.MlKemDecaps(params, kp.dk, enc.ciphertext) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("decaps error: ${e}")
+			return 1
+		}
+	}
+
+	if pqc.EqualBytes(enc.sharedSecret, ss) {
+		Println("Shared secret established: ${pqc.BytesToHex(ss)}")
+	}
+	0
+}
+```
+
+### FIPS 204 — ML-DSA Digital Signatures
+
+```lin
+import pqc
+
+pub fun Main() -> I64 {
+	let params = pqc.MlDsaParams.MlDsa65()
+	let kp = match pqc.MlDsaKeyGen(params) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("keygen error: ${e}")
+			return 1
+		}
+	}
+
+	let msg = pqc.StringToBytes("Sign this quantum-resistant payload")
+	let ctx = pqc.StringToBytes("my-protocol-v1") // 0..=255 bytes
+
+	// Hedged signing (default, uses OS CSPRNG) or MlDsaSignDeterministic
+	let sig = match pqc.MlDsaSign(params, kp.sk, msg, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("sign error: ${e}")
+			return 1
+		}
+	}
+
+	let valid = match pqc.MlDsaVerify(params, kp.pk, msg, sig, ctx) {
+		.Ok(v) => v
+		.Err(e) => {
+			Println("verify error: ${e}")
+			return 1
+		}
+	}
+	Println("Signature valid: ${valid}")
+	0
+}
+```
+
+## API Overview
+
+### Utilities (`src/pqc.lin`)
+- `StringToBytes(s: String) -> List[U8]`, `BytesToString(bytes: List[U8]) -> String`
+- `BytesToHex(bytes: List[U8]) -> String`, `HexToBytes(hex: String) -> List[U8] ! String`
+- `EqualBytes(a: List[U8], b: List[U8]) -> Bool` — constant-time byte comparison
+- `ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — constant-time conditional byte selection
+
+### FIPS 202 (`src/sha3.lin`)
+- `KeccakSponge`: `New(rate, delim)`, `NewSha3_256()`, `NewSha3_512()`, `NewShake128()`, `NewShake256()`, `Absorb(data)`, `AbsorbByte(b)`, `Finalize()`, `Squeeze(outLen)`, `SqueezeByte()`
+- One-shot: `Sha3_256`, `Sha3_256Hex`, `Sha3_512`, `Sha3_512Hex`, `Shake128`, `Shake128Hex`, `Shake256`, `Shake256Hex`
+
+### FIPS 203 (`src/mlkem.lin`)
+- `MlKemParams`: `MlKem512()`, `MlKem768()`, `MlKem1024()`
+- `MlKemKeyPair { ek, dk }`, `MlKemEncapsResult { sharedSecret, ciphertext }`
+- Randomized (CSPRNG): `MlKemKeyGen(params)`, `MlKemEncaps(params, ek)`, `MlKemDecaps(params, dk, ct)`
+- Deterministic / Internal (KAT & seed derivation): `MlKemKeyGenInternal(params, d, z)`, `MlKemEncapsInternal(params, ek, m)`, `MlKemDecapsInternal(params, dk, ct)`
+
+### FIPS 204 (`src/mldsa.lin`)
+- `MlDsaParams`: `MlDsa44()`, `MlDsa65()`, `MlDsa87()`
+- `MlDsaKeyPair { pk, sk }`
+- High-level (with domain-separated context `ctx` of 0–255 bytes): `MlDsaKeyGen(params)`, `MlDsaSign(params, sk, msg, ctx)`, `MlDsaSignDeterministic(params, sk, msg, ctx)`, `MlDsaVerify(params, pk, msg, sig, ctx)`
+- Internal (raw `M'`): `MlDsaBuildMPrime(msg, ctx)`, `MlDsaKeyGenInternal(params, xi)`, `MlDsaSignInternal(params, sk, mPrime, rnd)`, `MlDsaVerifyInternal(params, pk, mPrime, sig)`
+
+## References
+
+- [NIST FIPS 202](https://doi.org/10.6028/NIST.FIPS.202) — SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions (August 2015)
+- [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203) — Module-Lattice-Based Key-Encapsulation Mechanism Standard (August 13, 2024)
+- [NIST FIPS 204](https://doi.org/10.6028/NIST.FIPS.204) — Module-Lattice-Based Digital Signature Standard (August 13, 2024)
+
+## Security Notes
+
+- **Pure-Lin, zero-dependency, exact integer arithmetic**: No floating-point instructions are used anywhere (including `Compress_d` / `Decompress_d`). Modular arithmetic uses exact Barrett reduction (ML-KEM) and Montgomery reduction (ML-DSA).
+- **Input validation & implicit rejection**: ML-KEM strictly enforces FIPS 203 Section 7.2 encapsulation key length and 12-bit modulus checks (`< 3329`), Section 7.3 decapsulation key hash checks (`H(ek) == h`), and constant-time implicit rejection (`J(z || c) = SHAKE256(z || c, 32)`). ML-DSA enforces canonical hint encoding, coefficient bounds, and context length (`<= 255`).
+- **Randomness**: High-level `MlKemKeyGen`, `MlKemEncaps`, `MlDsaKeyGen`, and hedged `MlDsaSign` draw cryptographic entropy from the OS CSPRNG via `std.rand.RandomBytes`.
+- **Side-channel caveat**: While byte comparisons (`EqualBytes`), ML-KEM ciphertext re-encryption selection (`ConstantTimeEqSelect`), and core polynomial arithmetic avoid secret-dependent branches where practical, this library is written in a high-level garbage-collected language without assembly-level constant-time guarantees or automatic zeroization of heap buffers. Evaluate threat models accordingly before deploying in environments exposed to local microarchitectural side-channel attackers.
+
+## License
+
+Apache-2.0
