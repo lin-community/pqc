@@ -14,7 +14,7 @@ jobs:
 
       - name: Install Lin
         run: |
-          curl -fsSL https://lin-lang.org/install.sh | sh
+          LIN_NO_MODIFY_PATH=1 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
           echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
 
       - name: Check formatting
