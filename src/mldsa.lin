@@ -1029,7 +1029,6 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 	}
 
 	let decSig = match MlDsaSigDecode(params, sig) {
-
 		.Ok(v) => v
 		.Err(_) => return false
 	}

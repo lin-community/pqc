@@ -163,7 +163,6 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	t.Equal(Sha3_256Hex(kp.dk), "e237e48a2ee44bc1f905580cdc1a161990062efeaf7df1e273247cde8bb6ebed")
 
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -177,7 +176,6 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(enc.sharedSecret), "2783c4ed58cb6912743b02ce1ddfe0a014f4e46452e428dc2644a2f747f71172")
 
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -221,7 +219,6 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	t.Equal(Sha3_256Hex(kp.dk), "1149f17c3c4ac6ab1e3e2d9d8bd0171355ac0fa31bb8855c48ceade874c0864b")
 
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -234,7 +231,6 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(enc.sharedSecret), "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1")
 
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -276,7 +272,6 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	t.Equal(Sha3_256Hex(kp.dk), "1a6cb57b6e709431b003b14e4f46942b85d47466ddd31bccf77db1c841013198")
 
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -289,7 +284,6 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(enc.sharedSecret), "a912739de9e601b2fb666a6ea798aa43cacf860018134a2cea87ecf399d3231f")
 
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -437,7 +431,6 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "a85e84a83098252244d3ddbc83cd5a76")
 
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, emptyCtx) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -511,7 +504,6 @@ fun TestFips204MlDsa65Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "79ca22e0279fd7e4ce9e1350dec65c0d")
 
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
@@ -552,7 +544,6 @@ fun TestFips204MlDsa87Kat(t: ^testing.Test) {
 	t.Equal(BytesToHex(SliceBytes(sig, 0, 16)), "6d3e10d1aa237176239f3fac638c4ee2")
 
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e)
