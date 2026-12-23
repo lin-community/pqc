@@ -1,0 +1,111 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchSeedBytes(start: I64, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push((start + i * 17) as U8)
+		i += 1
+	}
+	out
+}
+
+@Bench
+fun BenchMlKem768KeyGen(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	b.SetBytes(params.ekSize + params.dkSize)
+	b.Iter(() => {
+		match MlKemKeyGenInternal(params, d, z) {
+			.Ok(kp) => b.Keep(kp.ek.Len() + kp.dk.Len())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchMlKem768Encaps(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	let m = BenchSeedBytes(65, 32)
+	let kp = match MlKemKeyGenInternal(params, d, z) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemKeyGenInternal failed: " + e)
+	}
+	b.SetBytes(params.ctSize + 32)
+	b.Iter(() => {
+		match MlKemEncapsInternal(params, kp.ek, m) {
+			.Ok(enc) => b.Keep(enc.ciphertext.Len() + enc.sharedSecret.Len())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchMlKem768Decaps(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	let m = BenchSeedBytes(65, 32)
+	let kp = match MlKemKeyGenInternal(params, d, z) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemKeyGenInternal failed: " + e)
+	}
+	let enc = match MlKemEncapsInternal(params, kp.ek, m) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemEncapsInternal failed: " + e)
+	}
+	b.SetBytes(params.ctSize + 32)
+	b.Iter(() => {
+		match MlKemDecapsInternal(params, kp.dk, enc.ciphertext) {
+			.Ok(ss) => b.Keep(ss.Len())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchMlDsa65Sign(b: ^testing.Bench) {
+	let params = MlDsaParams.MlDsa65()
+	let xi = BenchSeedBytes(7, 32)
+	let msg = StringToBytes("lin-pqc benchmark message for FIPS 204 ML-DSA-65")
+	let ctx = StringToBytes("bench-v1")
+	let kp = match MlDsaKeyGenInternal(params, xi) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlDsaKeyGenInternal failed: " + e)
+	}
+	b.SetBytes(msg.Len() + params.sigSize)
+	b.Iter(() => {
+		match MlDsaSignDeterministic(params, kp.sk, msg, ctx) {
+			.Ok(sig) => b.Keep(sig.Len())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchMlDsa65Verify(b: ^testing.Bench) {
+	let params = MlDsaParams.MlDsa65()
+	let xi = BenchSeedBytes(7, 32)
+	let msg = StringToBytes("lin-pqc benchmark message for FIPS 204 ML-DSA-65")
+	let ctx = StringToBytes("bench-v1")
+	let kp = match MlDsaKeyGenInternal(params, xi) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlDsaKeyGenInternal failed: " + e)
+	}
+	let sig = match MlDsaSignDeterministic(params, kp.sk, msg, ctx) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlDsaSignDeterministic failed: " + e)
+	}
+	b.SetBytes(msg.Len() + params.sigSize)
+	b.Iter(() => {
+		match MlDsaVerify(params, kp.pk, msg, sig, ctx) {
+			.Ok(valid) => b.Keep(valid)
+			.Err(_) => b.Keep(false)
+		}
+	})
+}

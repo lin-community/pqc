@@ -1,6 +1,6 @@
 # pqc
 
-Pure-Lin (`[pure]`, zero external dependencies) Post-Quantum Cryptography library for the [Lin](https://github.com/mogud/lin) programming language, implementing NIST's standardized post-quantum cryptographic suite:
+Pure-Lin (`[pure]`, zero external dependencies) Post-Quantum Cryptography library for the [Lin](https://github.com/linlang-dev/lin) programming language, implementing NIST's standardized post-quantum cryptographic suite:
 
 - **NIST FIPS 202**: SHA-3 (`SHA3-256`, `SHA3-512`), SHAKE (`SHAKE128`, `SHAKE256`), and incremental `KeccakSponge` (`Absorb` / `Squeeze`) over Keccak-*f*[1600].
 - **NIST FIPS 203**: **ML-KEM** (`ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`) key encapsulation mechanism with exact integer arithmetic, Barrett modular reduction, Section 7.2/7.3 input validation, and constant-time implicit rejection.
@@ -30,7 +30,7 @@ All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.1.0"
+"lin-community/pqc" = "0.1.1"
 ```
 
 ```bash
@@ -172,6 +172,24 @@ pub fun Main() -> I64 {
 - [NIST FIPS 202](https://doi.org/10.6028/NIST.FIPS.202) — SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions (August 2015)
 - [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203) — Module-Lattice-Based Key-Encapsulation Mechanism Standard (August 13, 2024)
 - [NIST FIPS 204](https://doi.org/10.6028/NIST.FIPS.204) — Module-Lattice-Based Digital Signature Standard (August 13, 2024)
+
+## Performance Baselines
+
+Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2 (aarch64-macos)` (deterministic internal/signing variants with fixed seeds):
+
+| Benchmark | Median | B/op | allocs/op | Notes |
+| --- | --- | --- | --- | --- |
+| `BenchMlKem768KeyGen` | 2.4 ms | 205.6 KB | 514 | ML-KEM-768 key generation |
+| `BenchMlKem768Encaps` | 2.2 ms | 272.2 KB | 653 | ML-KEM-768 encapsulation |
+| `BenchMlKem768Decaps` | 3.5 ms | 381.1 KB | 904 | ML-KEM-768 decapsulation (with implicit rejection) |
+| `BenchMlDsa65Sign` | 22.9 ms | 3.4 MB | 7546 | ML-DSA-65 deterministic signing |
+| `BenchMlDsa65Verify` | 4.7 ms | 652.4 KB | 1412 | ML-DSA-65 verification |
+
+## Known Limitations
+
+- **High-level GC language**: No assembly-level constant-time guarantees or automatic zeroization of heap buffers (`List[U8]`) after key material leaves scope.
+- **API surface**: Current version returns `! String` errors and `List[U8]` byte buffers; future major versions may migrate to `Slice[U8]` / structured error types alongside `std.crypto`.
+- **Single-threaded pure arithmetic**: Uses exact integer arithmetic without hardware SIMD/SHA-3 acceleration.
 
 ## Security Notes
 

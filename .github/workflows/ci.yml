@@ -6,22 +6,63 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+env:
+  LIN_VERSION: "0.20.2"
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lin
+      - name: Install Lin (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          LIN_NO_MODIFY_PATH=1 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
+          LIN_NO_MODIFY_PATH=1 LIN_VERSION="$LIN_VERSION" curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
           echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
+          echo "LIN_HOME=$HOME/.lin" >> "$GITHUB_ENV"
+
+      - name: Install Lin (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:LIN_NO_MODIFY_PATH = "1"
+          $env:LIN_VERSION = "0.20.2"
+          irm https://linlang-dev.github.io/lin/install.ps1 | iex
+          "$env:USERPROFILE\.lin\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "LIN_HOME=$env:USERPROFILE\.lin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Lin version
+        run: lin --version
 
       - name: Check formatting
-        run: lin fmt --check
+        run: lin fmt --check .
 
       - name: Type check
-        run: lin check --deny-warnings
+        run: lin check --deny-warnings .
+
+      - name: Pure-Lin boundary scan
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if grep -rnE 'import[[:space:]]+(std|core)\.ffi|@Extern|@Link|curl|stty' src --exclude='*_test.lin'; then
+            echo "::error::Non-test source violated pure-Lin boundary"
+            exit 1
+          fi
 
       - name: Run tests
-        run: lin test --no-cache
+        run: lin test --no-cache -v .
+
+      - name: Run tests with race detector
+        if: runner.os == 'Linux'
+        run: lin test --no-cache --race -v .
