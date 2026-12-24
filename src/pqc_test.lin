@@ -694,3 +694,327 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 		t.Assert(oki, "randomized ML-DSA round-trip failed")
 	}
 }
+
+fun RefMlKemNttScalar(src: List[I64]) -> List[I64] {
+	let f: List[I64] = []
+	for x in src {
+		f.Push(x)
+	}
+	var k: I64 = 1
+	var length: I64 = 128
+	for length >= 2 {
+		var start: I64 = 0
+		for start < 256 {
+			let zeta = MLKEM_ZETAS[k]
+			k += 1
+			var j = start
+			let end = start + length
+			for j < end {
+				let t = zeta * f[j + length] % 3329
+				var d = f[j] - t
+				if d < 0 {
+					d += 3329
+				}
+				var s = f[j] + t
+				if s >= 3329 {
+					s -= 3329
+				}
+				f.Set(j + length, d)
+				f.Set(j, s)
+				j += 1
+			}
+			start += 2 * length
+		}
+		length = length >> 1
+	}
+	f
+}
+
+fun RefMlKemInvNttScalar(src: List[I64]) -> List[I64] {
+	let f: List[I64] = []
+	for x in src {
+		f.Push(x)
+	}
+	var k: I64 = 127
+	var length: I64 = 2
+	for length <= 128 {
+		var start: I64 = 0
+		for start < 256 {
+			let zeta = MLKEM_ZETAS[k]
+			k -= 1
+			var j = start
+			let end = start + length
+			for j < end {
+				let t = f[j]
+				var s = t + f[j + length]
+				if s >= 3329 {
+					s -= 3329
+				}
+				var d = f[j + length] - t
+				if d < 0 {
+					d += 3329
+				}
+				f.Set(j, s)
+				f.Set(j + length, zeta * d % 3329)
+				j += 1
+			}
+			start += 2 * length
+		}
+		length = length << 1
+	}
+	var i: I64 = 0
+	for i < 256 {
+		f.Set(i, f[i] * 3303 % 3329)
+		i += 1
+	}
+	f
+}
+
+fun RefMlKemMultiplyNttsScalar(a: List[I64], b: List[I64]) -> List[I64] {
+	let c: List[I64] = []
+	var i: I64 = 0
+	for i < 256 {
+		c.Push(0)
+		i += 1
+	}
+	i = 0
+	for i < 128 {
+		let idx = i << 1
+		let a0 = a[idx]
+		let a1 = a[idx + 1]
+		let b0 = b[idx]
+		let b1 = b[idx + 1]
+		c.Set(idx, (a0 * b0 + a1 * b1 % 3329 * MLKEM_GAMMAS[i]) % 3329)
+		c.Set(idx + 1, (a0 * b1 + a1 * b0) % 3329)
+		i += 1
+	}
+	c
+}
+
+fun RefMlDsaNttScalar(src: List[I64]) -> List[I64] {
+	let w: List[I64] = []
+	for x in src {
+		w.Push(x)
+	}
+	var m: I64 = 0
+	var length: I64 = 128
+	for length >= 1 {
+		var start: I64 = 0
+		for start < 256 {
+			m += 1
+			let zm = MLDSA_ZETAS_MONT[m]
+			var j = start
+			let end = start + length
+			for j < end {
+				// Exact inverse of R = 2^32 mod 8380417 is 8265825 (since 8265825 * 2^32 % 8380417 == 1)
+				let t = w[j + length] * zm % 8380417 * 8265825 % 8380417
+				var d = w[j] - t
+				if d < 0 {
+					d += 8380417
+				}
+				var s = w[j] + t
+				if s >= 8380417 {
+					s -= 8380417
+				}
+				w.Set(j + length, d)
+				w.Set(j, s)
+				j += 1
+			}
+			start += 2 * length
+		}
+		length = length >> 1
+	}
+	w
+}
+
+fun RefMlDsaInvNttScalar(src: List[I64]) -> List[I64] {
+	let w: List[I64] = []
+	for x in src {
+		w.Push(x)
+	}
+	var m: I64 = 256
+	var length: I64 = 1
+	for length < 256 {
+		var start: I64 = 0
+		for start < 256 {
+			m -= 1
+			let zm = MLDSA_ZETAS_MONT[m]
+			var j = start
+			let end = start + length
+			for j < end {
+				let t = w[j]
+				var s = t + w[j + length]
+				if s >= 8380417 {
+					s -= 8380417
+				}
+				var d = w[j + length] - t
+				if d < 0 {
+					d += 8380417
+				}
+				w.Set(j, s)
+				w.Set(j + length, d * zm % 8380417 * 8265825 % 8380417)
+				j += 1
+			}
+			start += 2 * length
+		}
+		length = length << 1
+	}
+	var i: I64 = 0
+	for i < 256 {
+		w.Set(i, w[i] * 16382 % 8380417 * 8265825 % 8380417)
+		i += 1
+	}
+	w
+}
+
+@Test
+fun TestMlKemNttAndPolyDifferential(t: ^testing.Test) {
+	// Boundary values for branchless Barrett, AddMod, SubMod
+	for x in [0, 1, 3328, 3329, 3330, 3328 * 3328, 2 * 3329 * 3329] {
+		t.Equal(MlKemBarrettReduce(x), x % 3329)
+	}
+	for a in [0, 1, 1664, 1665, 3328] {
+		for b in [0, 1, 1664, 1665, 3328] {
+			t.Equal(MlKemAddMod(a, b), (a + b) % 3329)
+			t.Equal(MlKemSubMod(a, b), (a - b + 3329) % 3329)
+		}
+	}
+
+	var trial: I64 = 0
+	for trial < 8 {
+		let aList: List[I64] = []
+		let bList: List[I64] = []
+		var i: I64 = 0
+		for i < 256 {
+			let av = if trial == 0 && i % 4 == 0 {
+				3328
+			} else if trial == 0 && i % 4 == 1 {
+				0
+			} else {
+				(trial * 7919 + i * 251 + i * i * 13) % 3329
+			}
+			let bv = if trial == 0 && i % 3 == 0 { 3328 } else { (trial * 6151 + i * 389 + 17) % 3329 }
+			aList.Push(av)
+			bList.Push(bv)
+			i += 1
+		}
+
+		let refNttA = RefMlKemNttScalar(aList)
+		let refNttB = RefMlKemNttScalar(bList)
+		var optNttA = MlKemPolyToArr(aList)
+		var optNttB = MlKemPolyToArr(bList)
+		MlKemNttArr(var optNttA)
+		MlKemNttArr(var optNttB)
+		i = 0
+		for i < 256 {
+			t.Equal(optNttA[i], refNttA[i])
+			t.Equal(optNttB[i], refNttB[i])
+			i += 1
+		}
+
+		let refProd = RefMlKemMultiplyNttsScalar(refNttA, refNttB)
+		let optProd = MlKemMultiplyNttsArr(optNttA, optNttB)
+		var optAcc: Array[I64, 256] = Array.Zero()
+		MlKemMulAccumArr(var optAcc, optNttA, optNttB)
+		MlKemMulAccumArr(var optAcc, optNttB, optNttA)
+		i = 0
+		for i < 256 {
+			t.Equal(optProd[i], refProd[i])
+			t.Equal(optAcc[i], refProd[i] * 2 % 3329)
+			i += 1
+		}
+
+		let refInv = RefMlKemInvNttScalar(refNttA)
+		var optInv = optNttA
+		MlKemInvNttArr(var optInv)
+		i = 0
+		for i < 256 {
+			t.Equal(optInv[i], refInv[i])
+			t.Equal(optInv[i], aList[i])
+			i += 1
+		}
+
+		let optAdd = MlKemPolyAddArr(MlKemPolyToArr(aList), MlKemPolyToArr(bList))
+		let optSub = MlKemPolySubArr(MlKemPolyToArr(aList), MlKemPolyToArr(bList))
+		i = 0
+		for i < 256 {
+			t.Equal(optAdd[i], (aList[i] + bList[i]) % 3329)
+			t.Equal(optSub[i], (aList[i] - bList[i] + 3329) % 3329)
+			i += 1
+		}
+		trial += 1
+	}
+}
+
+@Test
+fun TestMlDsaNttAndPolyDifferential(t: ^testing.Test) {
+	// Verify R^{-1} constant used in scalar reference and branchless MontReduce boundaries
+	t.Equal(8265825 * 4294967296 % 8380417, 1)
+	for x in [0, 1, 4190208, 4190209, 8380416] {
+		t.Equal(MlDsaMontReduce(x * 8380416), x * 8380416 % 8380417 * 8265825 % 8380417)
+		for y in [0, 1, 4190208, 8380416] {
+			t.Equal(MlDsaAddMod(x, y), (x + y) % 8380417)
+			t.Equal(MlDsaSubMod(x, y), (x - y + 8380417) % 8380417)
+			t.Equal(MlDsaMulMod(x, y), x * y % 8380417)
+		}
+	}
+
+	var trial: I64 = 0
+	for trial < 8 {
+		let aList: List[I64] = []
+		let bList: List[I64] = []
+		var i: I64 = 0
+		for i < 256 {
+			let av = if trial == 0 && i % 4 == 0 {
+				8380416
+			} else if trial == 0 && i % 4 == 1 {
+				0
+			} else if trial == 0 && i % 4 == 2 {
+				4190208
+			} else {
+				(trial * 104729 + i * 31337 + i * i * 97) % 8380417
+			}
+			let bv = if trial == 0 && i % 3 == 0 { 8380416 } else { (trial * 81919 + i * 65537 + 12345) % 8380417 }
+			aList.Push(av)
+			bList.Push(bv)
+			i += 1
+		}
+
+		let refNttA = RefMlDsaNttScalar(aList)
+		let refNttB = RefMlDsaNttScalar(bList)
+		var optNttA = MlDsaPolyToArr(aList)
+		var optNttB = MlDsaPolyToArr(bList)
+		MlDsaNttArr(var optNttA)
+		MlDsaNttArr(var optNttB)
+		i = 0
+		for i < 256 {
+			t.Equal(optNttA[i], refNttA[i])
+			t.Equal(optNttB[i], refNttB[i])
+			i += 1
+		}
+
+		let optBMont = MlDsaToMontArr(optNttB)
+		let optProd = MlDsaPolyPointwiseMontArr(optNttA, optBMont)
+		var optAcc: Array[I64, 256] = Array.Zero()
+		MlDsaMulAccumMontArr(var optAcc, optNttA, optBMont)
+		MlDsaMulAccumMontArr(var optAcc, optNttA, optBMont)
+		i = 0
+		for i < 256 {
+			let expected = refNttA[i] * refNttB[i] % 8380417
+			t.Equal(optProd[i], expected)
+			t.Equal(optAcc[i], expected * 2 % 8380417)
+			i += 1
+		}
+
+		let refInv = RefMlDsaInvNttScalar(refNttA)
+		var optInv = optNttA
+		MlDsaInvNttArr(var optInv)
+		i = 0
+		for i < 256 {
+			t.Equal(optInv[i], refInv[i])
+			t.Equal(optInv[i], aList[i])
+			i += 1
+		}
+		trial += 1
+	}
+}

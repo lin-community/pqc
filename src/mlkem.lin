@@ -80,126 +80,134 @@ pub struct MlKemEncapsResult {
 	pub ciphertext: List[U8]
 }
 
+const MLKEM_Q: I64 = 3329
+const MLKEM_ZETAS: Array[I64, 128] = [1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746, 296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821, 289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915, 2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910, 17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050, 1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641, 1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594, 2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154]
+const MLKEM_GAMMAS: Array[I64, 128] = [17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229, 1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279, 1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642, 939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688, 1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684, 1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735, 2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443, 1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175]
+
+@Inline
 fun MlKemBarrettReduce(x: I64) -> I64 {
-	// Exact Barrett reduction mod 3329 for all 0 <= x <= 2 * 3329^2:
+	// Exact branchless Barrett reduction mod 3329 for all 0 <= x <= 2 * 3329^2:
 	// V = floor(2^26 / 3329) = 20158.
 	let t = x * 20158 >> 26
-	var r = x - t * 3329
-	if r >= 3329 {
-		r -= 3329
-	}
+	var r = x - t * MLKEM_Q - MLKEM_Q
+	r += r >> 63 & MLKEM_Q
 	r
 }
 
+@Inline
 fun MlKemAddMod(a: I64, b: I64) -> I64 {
-	let s = a + b
-	if s >= 3329 {
-		s - 3329
-	} else {
-		s
-	}
+	var s = a + b - MLKEM_Q
+	s += s >> 63 & MLKEM_Q
+	s
 }
 
+@Inline
 fun MlKemSubMod(a: I64, b: I64) -> I64 {
-	let d = a - b
-	if d < 0 {
-		d + 3329
-	} else {
-		d
-	}
+	var d = a - b
+	d += d >> 63 & MLKEM_Q
+	d
 }
 
+@Inline
 fun MlKemMulMod(a: I64, b: I64) -> I64 {
 	MlKemBarrettReduce(a * b)
 }
 
-fun MlKemZeroPoly() -> List[I64] {
-	let p: List[I64] = []
+fun MlKemPolyToArr(src: List[I64]) -> Array[I64, 256] {
+	var out: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
 	for i < 256 {
-		p.Push(0)
-		i += 1
-	}
-	p
-}
-
-fun MlKemPolyAdd(a: List[I64], b: List[I64]) -> List[I64] {
-	let out: List[I64] = []
-	var i: I64 = 0
-	for i < 256 {
-		out.Push(MlKemAddMod(a[i], b[i]))
+		out[i] = src[i]
 		i += 1
 	}
 	out
 }
 
-fun MlKemPolySub(a: List[I64], b: List[I64]) -> List[I64] {
+fun MlKemArrToPoly(src: Array[I64, 256]) -> List[I64] {
 	let out: List[I64] = []
 	var i: I64 = 0
 	for i < 256 {
-		out.Push(MlKemSubMod(a[i], b[i]))
+		out.Push(src[i])
 		i += 1
 	}
 	out
 }
 
-fun MlKemZetas() -> Array[I64, 128] {
-	[1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746, 296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821, 289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915, 2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910, 17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050, 1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641, 1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594, 2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154]
-}
-
-fun MlKemGammas() -> Array[I64, 128] {
-	[17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229, 1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279, 1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642, 939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688, 1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684, 1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735, 2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443, 1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175]
-}
-
-/// FIPS 203 Algorithm 9: Forward Number-Theoretic Transform (NTT).
-fun MlKemNtt(src: List[I64]) -> List[I64] {
-	let f: List[I64] = []
-	for x in src {
-		f.Push(x)
+fun MlKemPolyAddArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
+	var out: Array[I64, 256] = Array.Zero()
+	var i: I64 = 0
+	for i < 256 {
+		out[i] = MlKemAddMod(a[i], b[i])
+		i += 1
 	}
-	let zetas = MlKemZetas()
+	out
+}
+
+fun MlKemPolyAddInPlace(var acc: Array[I64, 256], b: Array[I64, 256]) {
+	var i: I64 = 0
+	for i < 256 {
+		acc[i] = MlKemAddMod(acc[i], b[i])
+		i += 1
+	}
+}
+
+fun MlKemPolySubArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
+	var out: Array[I64, 256] = Array.Zero()
+	var i: I64 = 0
+	for i < 256 {
+		out[i] = MlKemSubMod(a[i], b[i])
+		i += 1
+	}
+	out
+}
+
+/// FIPS 203 Algorithm 9: In-place Forward Number-Theoretic Transform (NTT).
+fun MlKemNttArr(var f: Array[I64, 256]) {
 	var k: I64 = 1
 	var length: I64 = 128
 	for length >= 2 {
 		var start: I64 = 0
 		for start < 256 {
-			let zeta = zetas[k]
+			let zeta = MLKEM_ZETAS[k]
 			k += 1
 			var j = start
 			let end = start + length
 			for j < end {
 				let t = MlKemMulMod(zeta, f[j + length])
-				f.Set(j + length, MlKemSubMod(f[j], t))
-				f.Set(j, MlKemAddMod(f[j], t))
+				let fj = f[j]
+				f[j + length] = MlKemSubMod(fj, t)
+				f[j] = MlKemAddMod(fj, t)
 				j += 1
 			}
 			start += 2 * length
 		}
 		length = length >> 1
 	}
-	f
 }
 
-/// FIPS 203 Algorithm 10: Inverse Number-Theoretic Transform (NTT^{-1}).
-fun MlKemInvNtt(src: List[I64]) -> List[I64] {
-	let f: List[I64] = []
-	for x in src {
-		f.Push(x)
-	}
-	let zetas = MlKemZetas()
+/// FIPS 203 Algorithm 9: Forward Number-Theoretic Transform (NTT).
+fun MlKemNtt(src: List[I64]) -> List[I64] {
+	var f = MlKemPolyToArr(src)
+	MlKemNttArr(var f)
+	MlKemArrToPoly(f)
+}
+
+/// FIPS 203 Algorithm 10: In-place Inverse Number-Theoretic Transform (NTT^{-1}).
+fun MlKemInvNttArr(var f: Array[I64, 256]) {
 	var k: I64 = 127
 	var length: I64 = 2
 	for length <= 128 {
 		var start: I64 = 0
 		for start < 256 {
-			let zeta = zetas[k]
+			let zeta = MLKEM_ZETAS[k]
 			k -= 1
 			var j = start
 			let end = start + length
 			for j < end {
 				let t = f[j]
-				f.Set(j, MlKemAddMod(t, f[j + length]))
-				f.Set(j + length, MlKemMulMod(zeta, MlKemSubMod(f[j + length], t)))
+				let fl = f[j + length]
+				f[j] = MlKemAddMod(t, fl)
+				f[j + length] = MlKemMulMod(zeta, MlKemSubMod(fl, t))
 				j += 1
 			}
 			start += 2 * length
@@ -209,16 +217,21 @@ fun MlKemInvNtt(src: List[I64]) -> List[I64] {
 	// Multiply by 128^{-1} mod 3329 = 3303
 	var i: I64 = 0
 	for i < 256 {
-		f.Set(i, MlKemMulMod(f[i], 3303))
+		f[i] = MlKemMulMod(f[i], 3303)
 		i += 1
 	}
-	f
 }
 
-/// FIPS 203 Algorithms 11 & 12: MultiplyNTTs / BaseCaseMultiply.
-fun MlKemMultiplyNtts(a: List[I64], b: List[I64]) -> List[I64] {
-	let gammas = MlKemGammas()
-	let c = MlKemZeroPoly()
+/// FIPS 203 Algorithm 10: Inverse Number-Theoretic Transform (NTT^{-1}).
+fun MlKemInvNtt(src: List[I64]) -> List[I64] {
+	var f = MlKemPolyToArr(src)
+	MlKemInvNttArr(var f)
+	MlKemArrToPoly(f)
+}
+
+/// FIPS 203 Algorithms 11 & 12: MultiplyNTTs / BaseCaseMultiply (fixed-size array).
+fun MlKemMultiplyNttsArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
+	var c: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
 	for i < 128 {
 		let idx = i << 1
@@ -227,13 +240,34 @@ fun MlKemMultiplyNtts(a: List[I64], b: List[I64]) -> List[I64] {
 		let b0 = b[idx]
 		let b1 = b[idx + 1]
 		let a1b1 = MlKemMulMod(a1, b1)
-		let c0 = MlKemAddMod(MlKemMulMod(a0, b0), MlKemMulMod(a1b1, gammas[i]))
-		let c1 = MlKemAddMod(MlKemMulMod(a0, b1), MlKemMulMod(a1, b0))
-		c.Set(idx, c0)
-		c.Set(idx + 1, c1)
+		c[idx] = MlKemAddMod(MlKemMulMod(a0, b0), MlKemMulMod(a1b1, MLKEM_GAMMAS[i]))
+		c[idx + 1] = MlKemAddMod(MlKemMulMod(a0, b1), MlKemMulMod(a1, b0))
 		i += 1
 	}
 	c
+}
+
+/// Fused MultiplyNTTs accumulate into `acc` (zero intermediate allocation).
+fun MlKemMulAccumArr(var acc: Array[I64, 256], a: Array[I64, 256], b: Array[I64, 256]) {
+	var i: I64 = 0
+	for i < 128 {
+		let idx = i << 1
+		let a0 = a[idx]
+		let a1 = a[idx + 1]
+		let b0 = b[idx]
+		let b1 = b[idx + 1]
+		let a1b1 = MlKemMulMod(a1, b1)
+		let c0 = MlKemAddMod(MlKemMulMod(a0, b0), MlKemMulMod(a1b1, MLKEM_GAMMAS[i]))
+		let c1 = MlKemAddMod(MlKemMulMod(a0, b1), MlKemMulMod(a1, b0))
+		acc[idx] = MlKemAddMod(acc[idx], c0)
+		acc[idx + 1] = MlKemAddMod(acc[idx + 1], c1)
+		i += 1
+	}
+}
+
+/// FIPS 203 Algorithms 11 & 12: MultiplyNTTs / BaseCaseMultiply.
+fun MlKemMultiplyNtts(a: List[I64], b: List[I64]) -> List[I64] {
+	MlKemArrToPoly(MlKemMultiplyNttsArr(MlKemPolyToArr(a), MlKemPolyToArr(b)))
 }
 
 /// FIPS 203 Section 4.2.1: Exact integer Compress_d(x) without floating point.
@@ -249,7 +283,7 @@ fun MlKemDecompress(d: I64, y: I64) -> I64 {
 }
 
 /// FIPS 203 Algorithm 5: ByteEncode_d (little-endian bit packing of 256 d-bit integers).
-fun MlKemByteEncode(d: I64, f: List[I64]) -> List[U8] {
+fun MlKemByteEncodeArr(d: I64, f: Array[I64, 256]) -> List[U8] {
 	let outLen = 32 * d
 	let out: List[U8] = []
 	var k: I64 = 0
@@ -279,8 +313,8 @@ fun MlKemByteEncode(d: I64, f: List[I64]) -> List[U8] {
 }
 
 /// FIPS 203 Algorithm 6: ByteDecode_d (unpacks 32*d bytes starting at `off` into 256 integers).
-fun MlKemByteDecode(d: I64, data: List[U8], off: I64) -> List[I64] {
-	let out: List[I64] = []
+fun MlKemByteDecodeArr(d: I64, data: List[U8], off: I64) -> Array[I64, 256] {
+	var out: Array[I64, 256] = Array.Zero()
 	var bitPos: I64 = 0
 	var i: I64 = 0
 	for i < 256 {
@@ -297,7 +331,7 @@ fun MlKemByteDecode(d: I64, data: List[U8], off: I64) -> List[I64] {
 		if d == 12 {
 			val = MlKemBarrettReduce(val)
 		}
-		out.Push(val)
+		out[i] = val
 		i += 1
 	}
 	out
@@ -320,33 +354,36 @@ fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
 }
 
 /// FIPS 203 Algorithm 7: SampleNTT(rho || b1 || b2) via incremental SHAKE128.
-fun MlKemSampleNtt(rho: List[U8], b1: U8, b2: U8) -> List[I64] {
+fun MlKemSampleNttArr(rho: List[U8], b1: U8, b2: U8) -> Array[I64, 256] {
 	var sp = KeccakSponge.NewShake128()
 	sp.Absorb(rho)
 	sp.AbsorbByte(b1)
 	sp.AbsorbByte(b2)
 	sp.Finalize()
 
-	let a: List[I64] = []
-	for a.Len() < 256 {
+	var a: Array[I64, 256] = Array.Zero()
+	var n: I64 = 0
+	for n < 256 {
 		let c0 = sp.SqueezeByte() as I64
 		let c1 = sp.SqueezeByte() as I64
 		let c2 = sp.SqueezeByte() as I64
 		let d1 = c0 + ((c1 & 0x0F) << 8)
 		let d2 = (c1 >> 4) + (c2 << 4)
 		if d1 < 3329 {
-			a.Push(d1)
+			a[n] = d1
+			n += 1
 		}
-		if d2 < 3329 && a.Len() < 256 {
-			a.Push(d2)
+		if d2 < 3329 && n < 256 {
+			a[n] = d2
+			n += 1
 		}
 	}
 	a
 }
 
 /// FIPS 203 Algorithm 8: SamplePolyCBD_eta.
-fun MlKemSamplePolyCbd(eta: I64, b: List[U8]) -> List[I64] {
-	let f: List[I64] = []
+fun MlKemSamplePolyCbdArr(eta: I64, b: List[U8]) -> Array[I64, 256] {
+	var f: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
 	for i < 256 {
 		var x: I64 = 0
@@ -359,7 +396,7 @@ fun MlKemSamplePolyCbd(eta: I64, b: List[U8]) -> List[I64] {
 			y += b[bi2 >> 3] as I64 >> (bi2 & 7) & 1
 			j += 1
 		}
-		f.Push(MlKemSubMod(x, y))
+		f[i] = MlKemSubMod(x, y)
 		i += 1
 	}
 	f
@@ -384,18 +421,22 @@ fun KPkeKeyGen(params: MlKemParams, d: List[U8]) -> MlKemKeyPair {
 	let sigma = SliceBytes(gOut, 32, 64)
 
 	var nonce: I64 = 0
-	let sHat: List[List[I64]] = []
+	let sHat: List[Array[I64, 256]] = []
 	var i: I64 = 0
 	for i < params.k {
-		sHat.Push(MlKemNtt(MlKemSamplePolyCbd(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))))
+		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))
+		MlKemNttArr(var p)
+		sHat.Push(p)
 		nonce += 1
 		i += 1
 	}
 
-	let eHat: List[List[I64]] = []
+	let eHat: List[Array[I64, 256]] = []
 	i = 0
 	for i < params.k {
-		eHat.Push(MlKemNtt(MlKemSamplePolyCbd(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))))
+		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))
+		MlKemNttArr(var p)
+		eHat.Push(p)
 		nonce += 1
 		i += 1
 	}
@@ -404,15 +445,15 @@ fun KPkeKeyGen(params: MlKemParams, d: List[U8]) -> MlKemKeyPair {
 	let ekPke: List[U8] = []
 	i = 0
 	for i < params.k {
-		var acc = MlKemZeroPoly()
+		var acc: Array[I64, 256] = Array.Zero()
 		var j: I64 = 0
 		for j < params.k {
-			let aij = MlKemSampleNtt(rho, j as U8, i as U8)
-			acc = MlKemPolyAdd(acc, MlKemMultiplyNtts(aij, sHat[j]))
+			let aij = MlKemSampleNttArr(rho, j as U8, i as U8)
+			MlKemMulAccumArr(var acc, aij, sHat[j])
 			j += 1
 		}
-		let ti = MlKemPolyAdd(acc, eHat[i])
-		for b in MlKemByteEncode(12, ti) {
+		MlKemPolyAddInPlace(var acc, eHat[i])
+		for b in MlKemByteEncodeArr(12, acc) {
 			ekPke.Push(b)
 		}
 		i += 1
@@ -424,7 +465,7 @@ fun KPkeKeyGen(params: MlKemParams, d: List[U8]) -> MlKemKeyPair {
 	let dkPke: List[U8] = []
 	i = 0
 	for i < params.k {
-		for b in MlKemByteEncode(12, sHat[i]) {
+		for b in MlKemByteEncodeArr(12, sHat[i]) {
 			dkPke.Push(b)
 		}
 		i += 1
@@ -435,75 +476,77 @@ fun KPkeKeyGen(params: MlKemParams, d: List[U8]) -> MlKemKeyPair {
 
 /// FIPS 203 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r).
 fun KPkeEncrypt(params: MlKemParams, ekPke: List[U8], m: List[U8], r: List[U8]) -> List[U8] {
-	let tHat: List[List[I64]] = []
+	let tHat: List[Array[I64, 256]] = []
 	var i: I64 = 0
 	for i < params.k {
-		tHat.Push(MlKemByteDecode(12, ekPke, 384 * i))
+		tHat.Push(MlKemByteDecodeArr(12, ekPke, 384 * i))
 		i += 1
 	}
 	let rho = SliceBytes(ekPke, 384 * params.k, 384 * params.k + 32)
 
 	var nonce: I64 = 0
-	let yHat: List[List[I64]] = []
+	let yHat: List[Array[I64, 256]] = []
 	i = 0
 	for i < params.k {
-		yHat.Push(MlKemNtt(MlKemSamplePolyCbd(params.eta1, MlKemPrf(params.eta1, r, nonce as U8))))
+		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, r, nonce as U8))
+		MlKemNttArr(var p)
+		yHat.Push(p)
 		nonce += 1
 		i += 1
 	}
 
-	let e1: List[List[I64]] = []
+	let e1: List[Array[I64, 256]] = []
 	i = 0
 	for i < params.k {
-		e1.Push(MlKemSamplePolyCbd(params.eta2, MlKemPrf(params.eta2, r, nonce as U8)))
+		e1.Push(MlKemSamplePolyCbdArr(params.eta2, MlKemPrf(params.eta2, r, nonce as U8)))
 		nonce += 1
 		i += 1
 	}
-	let e2 = MlKemSamplePolyCbd(params.eta2, MlKemPrf(params.eta2, r, nonce as U8))
+	let e2 = MlKemSamplePolyCbdArr(params.eta2, MlKemPrf(params.eta2, r, nonce as U8))
 
 	// u[i] = InvNTT(sum_j A_hat^T[i, j] * yHat[j]) + e1[i]
 	// Note A_hat^T[i, j] = A_hat[j, i] = SampleNTT(rho || i || j).
 	let ct: List[U8] = []
 	i = 0
 	for i < params.k {
-		var acc = MlKemZeroPoly()
+		var acc: Array[I64, 256] = Array.Zero()
 		var j: I64 = 0
 		for j < params.k {
-			let aji = MlKemSampleNtt(rho, i as U8, j as U8)
-			acc = MlKemPolyAdd(acc, MlKemMultiplyNtts(aji, yHat[j]))
+			let aji = MlKemSampleNttArr(rho, i as U8, j as U8)
+			MlKemMulAccumArr(var acc, aji, yHat[j])
 			j += 1
 		}
-		let ui = MlKemPolyAdd(MlKemInvNtt(acc), e1[i])
-		let compU: List[I64] = []
-		for x in ui {
-			compU.Push(MlKemCompress(params.du, x))
+		MlKemInvNttArr(var acc)
+		let e1i = e1[i]
+		var c: I64 = 0
+		for c < 256 {
+			acc[c] = MlKemCompress(params.du, MlKemAddMod(acc[c], e1i[c]))
+			c += 1
 		}
-		for b in MlKemByteEncode(params.du, compU) {
+		for b in MlKemByteEncodeArr(params.du, acc) {
 			ct.Push(b)
 		}
 		i += 1
 	}
 
 	// mu = Decompress_1(ByteDecode_1(m))
-	let mBits = MlKemByteDecode(1, m, 0)
-	let mu: List[I64] = []
-	for bit in mBits {
-		mu.Push(MlKemDecompress(1, bit))
-	}
+	let mBits = MlKemByteDecodeArr(1, m, 0)
 
 	// v = InvNTT(tHat^T * yHat) + e2 + mu
-	var vAcc = MlKemZeroPoly()
+	var vAcc: Array[I64, 256] = Array.Zero()
 	i = 0
 	for i < params.k {
-		vAcc = MlKemPolyAdd(vAcc, MlKemMultiplyNtts(tHat[i], yHat[i]))
+		MlKemMulAccumArr(var vAcc, tHat[i], yHat[i])
 		i += 1
 	}
-	let v = MlKemPolyAdd(MlKemPolyAdd(MlKemInvNtt(vAcc), e2), mu)
-	let compV: List[I64] = []
-	for x in v {
-		compV.Push(MlKemCompress(params.dv, x))
+	MlKemInvNttArr(var vAcc)
+	var vc: I64 = 0
+	for vc < 256 {
+		let sum = MlKemAddMod(MlKemAddMod(vAcc[vc], e2[vc]), MlKemDecompress(1, mBits[vc]))
+		vAcc[vc] = MlKemCompress(params.dv, sum)
+		vc += 1
 	}
-	for b in MlKemByteEncode(params.dv, compV) {
+	for b in MlKemByteEncodeArr(params.dv, vAcc) {
 		ct.Push(b)
 	}
 	ct
@@ -512,37 +555,32 @@ fun KPkeEncrypt(params: MlKemParams, ekPke: List[U8], m: List[U8], r: List[U8]) 
 /// FIPS 203 Algorithm 15: K-PKE.Decrypt(dk_PKE, c).
 fun KPkeDecrypt(params: MlKemParams, dkPke: List[U8], ct: List[U8]) -> List[U8] {
 	let c1PolyBytes = 32 * params.du
-	let u: List[List[I64]] = []
+	var acc: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
 	for i < params.k {
-		let dec = MlKemByteDecode(params.du, ct, i * c1PolyBytes)
-		let poly: List[I64] = []
-		for y in dec {
-			poly.Push(MlKemDecompress(params.du, y))
+		let dec = MlKemByteDecodeArr(params.du, ct, i * c1PolyBytes)
+		var u: Array[I64, 256] = Array.Zero()
+		var c: I64 = 0
+		for c < 256 {
+			u[c] = MlKemDecompress(params.du, dec[c])
+			c += 1
 		}
-		u.Push(poly)
+		MlKemNttArr(var u)
+		let sHatI = MlKemByteDecodeArr(12, dkPke, 384 * i)
+		MlKemMulAccumArr(var acc, sHatI, u)
 		i += 1
 	}
+	MlKemInvNttArr(var acc)
 
-	let vDec = MlKemByteDecode(params.dv, ct, params.k * c1PolyBytes)
-	let v: List[I64] = []
-	for y in vDec {
-		v.Push(MlKemDecompress(params.dv, y))
+	let vDec = MlKemByteDecodeArr(params.dv, ct, params.k * c1PolyBytes)
+	var mBits: Array[I64, 256] = Array.Zero()
+	var idx: I64 = 0
+	for idx < 256 {
+		let w = MlKemSubMod(MlKemDecompress(params.dv, vDec[idx]), acc[idx])
+		mBits[idx] = MlKemCompress(1, w)
+		idx += 1
 	}
-
-	var acc = MlKemZeroPoly()
-	i = 0
-	for i < params.k {
-		let sHatI = MlKemByteDecode(12, dkPke, 384 * i)
-		acc = MlKemPolyAdd(acc, MlKemMultiplyNtts(sHatI, MlKemNtt(u[i])))
-		i += 1
-	}
-	let w = MlKemPolySub(v, MlKemInvNtt(acc))
-	let mBits: List[I64] = []
-	for x in w {
-		mBits.Push(MlKemCompress(1, x))
-	}
-	MlKemByteEncode(1, mBits)
+	MlKemByteEncodeArr(1, mBits)
 }
 
 /// FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
