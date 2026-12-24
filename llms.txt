@@ -14,36 +14,43 @@
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
 ## Module `src`
-NIST FIPS 204: Module-Lattice-Based Digital Signature Algorithm (ML-DSA-44, ML-DSA-65, ML-DSA-87).
+Structured error types for `pqc`.
+- `pub enum PqcErrorKind { InvalidInput InvalidKey InvalidCiphertext InvalidSignature LimitExceeded Internal }` — Structured error categories returned by `pqc` operations.
+- `pub fun PqcErrorKind.Eq(self, other: PqcErrorKind) -> Bool`
+- `pub fun PqcErrorKind.ToString(self) -> String`
+- `pub struct PqcError { pub kind: PqcErrorKind pub message: String }` — Structured error returned by fallible `pqc` functions.
+- `pub fun PqcError.New(kind: PqcErrorKind, message: String) -> PqcError` — Creates a new `PqcError` with the given `kind` and human-readable `message`.
+- `pub fun PqcError.Eq(self, other: PqcError) -> Bool`
+- `pub fun PqcError.ToString(self) -> String`
 - `pub struct MlDsaParams { pub name: String pub tau: I64 pub lambdaBytes: I64 pub gamma1: I64 pub gamma1Bits: I64 pub gamma2: I64 pub k: I64 pub l: I64 pub eta: I64 pub etaBits: I64 pub beta: I64 pub omega: I64 pub w1Bits: I64 pub pkSize: I64 pub skSize: I64 pub sigSize: I64 }` — Parameter set for NIST FIPS 204 ML-DSA.
 - `pub fun MlDsaParams.MlDsa44() -> MlDsaParams` — ML-DSA-44 (NIST security category 2): pk=1312, sk=2560, sig=2420.
 - `pub fun MlDsaParams.MlDsa65() -> MlDsaParams` — ML-DSA-65 (NIST security category 3): pk=1952, sk=4032, sig=3309.
 - `pub fun MlDsaParams.MlDsa87() -> MlDsaParams` — ML-DSA-87 (NIST security category 5): pk=2592, sk=4896, sig=4627.
 - `pub struct MlDsaKeyPair { pub pk: List[U8] pub sk: List[U8] }` — An ML-DSA key pair consisting of a public verification key `pk` and secret signing key `sk`.
-- `pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> Result[List[U8],String]` — Builds the pure ML-DSA domain-separated message `M' = 0x00 || len(ctx) || ctx || msg`.
-- `pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> Result[MlDsaKeyPair,String]` — FIPS 204 Algorithm 6: Deterministic ML-DSA.KeyGen_internal(xi).
-- `pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], rnd: List[U8]) -> Result[List[U8],String]` — FIPS 204 Algorithm 7: ML-DSA.Sign_internal(sk, M', rnd).
+- `pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> Result[List[U8],PqcError]` — Builds the pure ML-DSA domain-separated message `M' = 0x00 || len(ctx) || ctx || msg`.
+- `pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> Result[MlDsaKeyPair,PqcError]` — FIPS 204 Algorithm 6: Deterministic ML-DSA.KeyGen_internal(xi).
+- `pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], rnd: List[U8]) -> Result[List[U8],PqcError]` — FIPS 204 Algorithm 7: ML-DSA.Sign_internal(sk, M', rnd).
 - `pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8], sig: List[U8]) -> Bool` — FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
-- `pub fun MlDsaKeyGen(params: MlDsaParams) -> Result[MlDsaKeyPair,String]` — FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
-- `pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> Result[List[U8],String]` — FIPS 204 Algorithm 2: Hedged ML-DSA.Sign(sk, M, ctx) using the OS CSPRNG (`std.rand`).
-- `pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> Result[List[U8],String]` — FIPS 204 Section 5.2: Deterministic ML-DSA.Sign(sk, M, ctx) with `rnd = 0^32`.
-- `pub fun MlDsaVerify(params: MlDsaParams, pk: List[U8], msg: List[U8], sig: List[U8], ctx: List[U8]) -> Result[Bool,String]` — FIPS 204 Algorithm 3: ML-DSA.Verify(pk, M, sig, ctx).
+- `pub fun MlDsaKeyGen(params: MlDsaParams) -> Result[MlDsaKeyPair,PqcError]` — FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
+- `pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> Result[List[U8],PqcError]` — FIPS 204 Algorithm 2: Hedged ML-DSA.Sign(sk, M, ctx) using the OS CSPRNG (`std.rand`).
+- `pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> Result[List[U8],PqcError]` — FIPS 204 Section 5.2: Deterministic ML-DSA.Sign(sk, M, ctx) with `rnd = 0^32`.
+- `pub fun MlDsaVerify(params: MlDsaParams, pk: List[U8], msg: List[U8], sig: List[U8], ctx: List[U8]) -> Result[Bool,PqcError]` — FIPS 204 Algorithm 3: ML-DSA.Verify(pk, M, sig, ctx).
 - `pub struct MlKemParams { pub name: String pub k: I64 pub eta1: I64 pub eta2: I64 pub du: I64 pub dv: I64 pub ekSize: I64 pub dkSize: I64 pub ctSize: I64 pub sharedSecretSize: I64 }` — Parameter set for NIST FIPS 203 ML-KEM.
 - `pub fun MlKemParams.MlKem512() -> MlKemParams` — ML-KEM-512 (NIST security category 1): ek=800, dk=1632, ct=768, ss=32.
 - `pub fun MlKemParams.MlKem768() -> MlKemParams` — ML-KEM-768 (NIST security category 3): ek=1184, dk=2400, ct=1088, ss=32.
 - `pub fun MlKemParams.MlKem1024() -> MlKemParams` — ML-KEM-1024 (NIST security category 5): ek=1568, dk=3168, ct=1568, ss=32.
 - `pub struct MlKemKeyPair { pub ek: List[U8] pub dk: List[U8] }` — An ML-KEM key pair consisting of an encapsulation key `ek` and decapsulation key `dk`.
 - `pub struct MlKemEncapsResult { pub sharedSecret: List[U8] pub ciphertext: List[U8] }` — The output of ML-KEM encapsulation: 32-byte `sharedSecret` and `ciphertext`.
-- `pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> Result[MlKemKeyPair,String]` — FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
-- `pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> Result[MlKemEncapsResult,String]` — FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m).
-- `pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> Result[List[U8],String]` — FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) with implicit rejection.
-- `pub fun MlKemKeyGen(params: MlKemParams) -> Result[MlKemKeyPair,String]` — FIPS 203 Algorithm 19: Randomized ML-KEM.KeyGen using the OS CSPRNG (`std.rand`).
-- `pub fun MlKemEncaps(params: MlKemParams, ek: List[U8]) -> Result[MlKemEncapsResult,String]` — FIPS 203 Algorithm 20: Randomized ML-KEM.Encaps using the OS CSPRNG (`std.rand`).
-- `pub fun MlKemDecaps(params: MlKemParams, dk: List[U8], ct: List[U8]) -> Result[List[U8],String]` — FIPS 203 Algorithm 21: ML-KEM.Decaps (with full Section 7.3 validation and implicit rejection).
+- `pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> Result[MlKemKeyPair,PqcError]` — FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
+- `pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> Result[MlKemEncapsResult,PqcError]` — FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m).
+- `pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> Result[List[U8],PqcError]` — FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) with implicit rejection.
+- `pub fun MlKemKeyGen(params: MlKemParams) -> Result[MlKemKeyPair,PqcError]` — FIPS 203 Algorithm 19: Randomized ML-KEM.KeyGen using the OS CSPRNG (`std.rand`).
+- `pub fun MlKemEncaps(params: MlKemParams, ek: List[U8]) -> Result[MlKemEncapsResult,PqcError]` — FIPS 203 Algorithm 20: Randomized ML-KEM.Encaps using the OS CSPRNG (`std.rand`).
+- `pub fun MlKemDecaps(params: MlKemParams, dk: List[U8], ct: List[U8]) -> Result[List[U8],PqcError]` — FIPS 203 Algorithm 21: ML-KEM.Decaps (with full Section 7.3 validation and implicit rejection).
 - `pub fun StringToBytes(s: String) -> List[U8]` — Converts the raw UTF-8 bytes of `s` into a `List[U8]`.
 - `pub fun BytesToString(bytes: List[U8]) -> String` — Builds a `String` from raw `bytes`.
 - `pub fun BytesToHex(bytes: List[U8]) -> String` — Encodes `bytes` as a lowercase hexadecimal string.
-- `pub fun HexToBytes(hex: String) -> Result[List[U8],String]` — Decodes an even-length hexadecimal string (upper or lower case) into raw bytes.
+- `pub fun HexToBytes(hex: String) -> Result[List[U8],PqcError]` — Decodes an even-length hexadecimal string (upper or lower case) into raw bytes.
 - `pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool` — Compares two byte lists in constant time without early-exit branches on content differences.
 - `pub fun ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — Constant-time conditional selection between two equal-length byte lists.
 - `pub struct KeccakSponge { /* private fields */ }` — Incremental FIPS 202 Keccak sponge supporting SHA-3 and SHAKE XOF absorb/squeeze streaming.

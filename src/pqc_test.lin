@@ -33,18 +33,25 @@ fun TestByteHexAndConstantTimeUtils(t: ^testing.Test) {
 	let dec = match HexToBytes("00AbCdFf") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	t.Assert(EqualBytes(raw, dec), "mixed-case hex must match raw bytes")
 
-	if let .Ok(_) = HexToBytes("abc") {
-		t.Fail("expected error on odd-length hex")
+	match HexToBytes("abc") {
+		.Ok(_) => t.Fail("expected error on odd-length hex")
+		.Err(e) => {
+			t.Equal(e.kind, PqcErrorKind.InvalidInput)
+			t.Equal(e.ToString(), "invalid_input: pqc: odd-length hex string")
+		}
 	}
-	if let .Ok(_) = HexToBytes("00zz") {
-		t.Fail("expected error on invalid hex digit")
+	match HexToBytes("00zz") {
+		.Ok(_) => t.Fail("expected error on invalid hex digit")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidInput)
 	}
+	t.Equal(PqcError.New(.InvalidKey, "bad"), PqcError.New(.InvalidKey, "bad"))
+	t.Assert(PqcError.New(.InvalidKey, "a") != PqcError.New(.InvalidInput, "a"), "distinct kinds must differ")
 
 	let a = SeqBytes(1, 32)
 	let b = SeqBytes(100, 32)
@@ -153,7 +160,7 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	let kp = match MlKemKeyGenInternal(p, d, z) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -165,7 +172,7 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -178,7 +185,7 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -191,7 +198,7 @@ fun TestFips203MlKem512Kat(t: ^testing.Test) {
 	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -209,7 +216,7 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	let kp = match MlKemKeyGenInternal(p, d, z) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -221,7 +228,7 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -233,7 +240,7 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -245,7 +252,7 @@ fun TestFips203MlKem768Kat(t: ^testing.Test) {
 	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -262,7 +269,7 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	let kp = match MlKemKeyGenInternal(p, d, z) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -274,7 +281,7 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	let enc = match MlKemEncapsInternal(p, kp.ek, m) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -286,7 +293,7 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	let ss = match MlKemDecapsInternal(p, kp.dk, enc.ciphertext) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -299,7 +306,7 @@ fun TestFips203MlKem1024Kat(t: ^testing.Test) {
 	let ssRej = match MlKemDecapsInternal(p, kp.dk, badCt) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -312,21 +319,21 @@ fun TestFips203ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let kp = match MlKemKeyGen(p768) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	let enc = match MlKemEncaps(p768, kp.ek) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	let dec = match MlKemDecaps(p768, kp.dk, enc.ciphertext) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -336,26 +343,30 @@ fun TestFips203ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let badEk = SliceBytes(kp.ek, 0, kp.ek.Len())
 	badEk.Set(0, 0xFF as U8)
 	badEk.Set(1, badEk[1] | 0x0F as U8)
-	if let .Ok(_) = MlKemEncapsInternal(p768, badEk, SeqBytes(0, 32)) {
-		t.Fail("expected FIPS 203 Section 7.2 modulus check failure")
+	match MlKemEncapsInternal(p768, badEk, SeqBytes(0, 32)) {
+		.Ok(_) => t.Fail("expected FIPS 203 Section 7.2 modulus check failure")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidKey)
 	}
 
 	// Section 7.2: Invalid ek length rejected
-	if let .Ok(_) = MlKemEncaps(p768, SliceBytes(kp.ek, 0, 100)) {
-		t.Fail("expected error on truncated ek")
+	match MlKemEncaps(p768, SliceBytes(kp.ek, 0, 100)) {
+		.Ok(_) => t.Fail("expected error on truncated ek")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidKey)
 	}
 
 	// Section 7.3: Corrupted H(ek) hash inside dk must be rejected
 	let badDk = SliceBytes(kp.dk, 0, kp.dk.Len())
 	let hOff = 384 * p768.k + p768.ekSize
 	badDk.Set(hOff, badDk[hOff] ^ 0x01 as U8)
-	if let .Ok(_) = MlKemDecaps(p768, badDk, enc.ciphertext) {
-		t.Fail("expected FIPS 203 Section 7.3 hash check failure")
+	match MlKemDecaps(p768, badDk, enc.ciphertext) {
+		.Ok(_) => t.Fail("expected FIPS 203 Section 7.3 hash check failure")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidKey)
 	}
 
 	// Section 7.3: Invalid ciphertext length rejected
-	if let .Ok(_) = MlKemDecaps(p768, kp.dk, SliceBytes(enc.ciphertext, 0, 10)) {
-		t.Fail("expected error on truncated ciphertext")
+	match MlKemDecaps(p768, kp.dk, SliceBytes(enc.ciphertext, 0, 10)) {
+		.Ok(_) => t.Fail("expected error on truncated ciphertext")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidCiphertext)
 	}
 
 	// Randomized round-trips for ML-KEM-512 and ML-KEM-1024
@@ -363,21 +374,21 @@ fun TestFips203ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 		let kpi = match MlKemKeyGen(ps) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
 		let enci = match MlKemEncaps(ps, kpi.ek) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
 		let deci = match MlKemDecaps(ps, kpi.dk, enci.ciphertext) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
@@ -409,7 +420,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let kp = match MlDsaKeyGenInternal(p, xi) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -422,7 +433,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, emptyCtx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -433,7 +444,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, emptyCtx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -445,7 +456,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let badMsgOk = match MlDsaVerify(p, kp.pk, badMsg, sig, emptyCtx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -455,7 +466,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let wrongCtxOk = match MlDsaVerify(p, kp.pk, msg, sig, StringToBytes("other")) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -467,7 +478,7 @@ fun TestFips204MlDsa44Kat(t: ^testing.Test) {
 	let badSigOk = match MlDsaVerify(p, kp.pk, msg, badSig, emptyCtx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -482,7 +493,7 @@ fun TestFips204MlDsa65Kat(t: ^testing.Test) {
 	let kp = match MlDsaKeyGenInternal(p, xi) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -495,7 +506,7 @@ fun TestFips204MlDsa65Kat(t: ^testing.Test) {
 	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -506,7 +517,7 @@ fun TestFips204MlDsa65Kat(t: ^testing.Test) {
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -522,7 +533,7 @@ fun TestFips204MlDsa87Kat(t: ^testing.Test) {
 	let kp = match MlDsaKeyGenInternal(p, xi) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -535,7 +546,7 @@ fun TestFips204MlDsa87Kat(t: ^testing.Test) {
 	let sig = match MlDsaSignDeterministic(p, kp.sk, msg, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -546,7 +557,7 @@ fun TestFips204MlDsa87Kat(t: ^testing.Test) {
 	let ok = match MlDsaVerify(p, kp.pk, msg, sig, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -560,7 +571,7 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let kp = match MlDsaKeyGen(p44) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -569,14 +580,14 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let sig = match MlDsaSign(p44, kp.sk, msg, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	let ok = match MlDsaVerify(p44, kp.pk, msg, sig, ctx) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -584,11 +595,13 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 
 	// Context > 255 bytes must return error
 	let longCtx = RepeatByte(0x41 as U8, 256)
-	if let .Ok(_) = MlDsaSign(p44, kp.sk, msg, longCtx) {
-		t.Fail("expected error on context > 255 bytes")
+	match MlDsaSign(p44, kp.sk, msg, longCtx) {
+		.Ok(_) => t.Fail("expected error on context > 255 bytes")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.LimitExceeded)
 	}
-	if let .Ok(_) = MlDsaVerify(p44, kp.pk, msg, sig, longCtx) {
-		t.Fail("expected error on verify context > 255 bytes")
+	match MlDsaVerify(p44, kp.pk, msg, sig, longCtx) {
+		.Ok(_) => t.Fail("expected error on verify context > 255 bytes")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.LimitExceeded)
 	}
 
 	// Malformed hint padding (non-zero trailing padding byte in hint section) must fail verify
@@ -634,7 +647,7 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let kpEdge = match MlDsaKeyGenInternal(p44, xiEdge) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -644,7 +657,7 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let sigEdge = match MlDsaSignDeterministic(p44, kpEdge.sk, emptyMsg, ctx255) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -652,18 +665,24 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 	let edgeOk = match MlDsaVerify(p44, kpEdge.pk, emptyMsg, sigEdge, ctx255) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	t.Assert(edgeOk, "empty message + 255-byte context must verify")
 
 	// Wrong key/seed lengths rejected
-	if let .Ok(_) = MlDsaKeyGenInternal(p44, SeqBytes(0, 16)) {
-		t.Fail("expected error on 16-byte xi")
+	match MlDsaKeyGenInternal(p44, SeqBytes(0, 16)) {
+		.Ok(_) => t.Fail("expected error on 16-byte xi")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidInput)
 	}
-	if let .Ok(_) = MlDsaSignInternal(p44, kp.sk, emptyMsg, SeqBytes(0, 16)) {
-		t.Fail("expected error on 16-byte rnd")
+	match MlDsaSignInternal(p44, kp.sk, emptyMsg, SeqBytes(0, 16)) {
+		.Ok(_) => t.Fail("expected error on 16-byte rnd")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidInput)
+	}
+	match MlDsaSigDecodeArr(p44, SliceBytes(sig, 0, 100)) {
+		.Ok(_) => t.Fail("expected error on truncated signature")
+		.Err(e) => t.Equal(e.kind, PqcErrorKind.InvalidSignature)
 	}
 	t.Assert(!MlDsaVerifyInternal(p44, SliceBytes(kp.pk, 0, 100), emptyMsg, sig), "truncated pk must fail verify")
 	t.Assert(!MlDsaVerifyInternal(p44, kp.pk, emptyMsg, SliceBytes(sig, 0, 100)), "truncated sig must fail verify")
@@ -673,21 +692,21 @@ fun TestFips204ValidationAndRandomizedRoundTrip(t: ^testing.Test) {
 		let kpi = match MlDsaKeyGen(ps) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
 		let sigi = match MlDsaSign(ps, kpi.sk, msg, ctx) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
 		let oki = match MlDsaVerify(ps, kpi.pk, msg, sigi, ctx) {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}

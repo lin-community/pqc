@@ -1,0 +1,76 @@
+//! Structured error types for `pqc`.
+
+/// Structured error categories returned by `pqc` operations.
+pub enum PqcErrorKind {
+	InvalidInput
+	InvalidKey
+	InvalidCiphertext
+	InvalidSignature
+	LimitExceeded
+	Internal
+}
+
+def PqcErrorKind: Eq, ToString {
+	pub fun Eq(self, other: PqcErrorKind) -> Bool {
+		match self {
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.InvalidKey => match other {
+				.InvalidKey => true
+				_ => false
+			}
+			.InvalidCiphertext => match other {
+				.InvalidCiphertext => true
+				_ => false
+			}
+			.InvalidSignature => match other {
+				.InvalidSignature => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Internal => match other {
+				.Internal => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.InvalidKey => "invalid_key"
+			.InvalidCiphertext => "invalid_ciphertext"
+			.InvalidSignature => "invalid_signature"
+			.LimitExceeded => "limit_exceeded"
+			.Internal => "internal"
+		}
+	}
+}
+
+/// Structured error returned by fallible `pqc` functions.
+pub struct PqcError {
+	pub kind: PqcErrorKind
+	pub message: String
+}
+
+def PqcError {
+	/// Creates a new `PqcError` with the given `kind` and human-readable `message`.
+	pub fun New(kind: PqcErrorKind, message: String) -> PqcError {
+		PqcError{ kind: kind; message: message }
+	}
+}
+
+def PqcError: Eq, ToString {
+	pub fun Eq(self, other: PqcError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

@@ -43,14 +43,18 @@ fun HexVal(b: U8) -> I64 {
 }
 
 /// Decodes an even-length hexadecimal string (upper or lower case) into raw bytes.
-pub fun HexToBytes(hex: String) -> List[U8] ! String {
-	if hex.Len() % 2 != 0 { return .Err("pqc: odd-length hex string") }
+pub fun HexToBytes(hex: String) -> List[U8] ! PqcError {
+	if hex.Len() % 2 != 0 {
+		return .Err(PqcError.New(.InvalidInput, "pqc: odd-length hex string"))
+	}
 	let out: List[U8] = []
 	var i: I64 = 0
 	for i < hex.Len() {
 		let hi = HexVal(hex.ByteAt(i))
 		let lo = HexVal(hex.ByteAt(i + 1))
-		if hi < 0 || lo < 0 { return .Err("pqc: invalid hex digit") }
+		if hi < 0 || lo < 0 {
+			return .Err(PqcError.New(.InvalidInput, "pqc: invalid hex digit"))
+		}
 		out.Push((hi << 4 | lo) as U8)
 		i += 2
 	}

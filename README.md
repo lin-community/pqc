@@ -30,7 +30,7 @@ All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.1.1"
+"lin-community/pqc" = "0.2.0"
 ```
 
 ```bash
@@ -145,9 +145,13 @@ pub fun Main() -> I64 {
 
 ## API Overview
 
+### Error Types (`src/error.lin`)
+- `PqcErrorKind`: `InvalidInput`, `InvalidKey`, `InvalidCiphertext`, `InvalidSignature`, `LimitExceeded`, `Internal` (implements `Eq`, `ToString`)
+- `PqcError { kind: PqcErrorKind, message: String }` with `PqcError.New(kind, message)` (implements `Eq`, `ToString`)
+
 ### Utilities (`src/pqc.lin`)
 - `StringToBytes(s: String) -> List[U8]`, `BytesToString(bytes: List[U8]) -> String`
-- `BytesToHex(bytes: List[U8]) -> String`, `HexToBytes(hex: String) -> List[U8] ! String`
+- `BytesToHex(bytes: List[U8]) -> String`, `HexToBytes(hex: String) -> List[U8] ! PqcError`
 - `EqualBytes(a: List[U8], b: List[U8]) -> Bool` — constant-time byte comparison
 - `ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — constant-time conditional byte selection
 
@@ -188,7 +192,7 @@ Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2 (aarch64-mac
 ## Known Limitations
 
 - **High-level GC language**: No assembly-level constant-time guarantees or automatic zeroization of heap buffers (`List[U8]`) after key material leaves scope.
-- **API surface**: Current version returns `! String` errors and `List[U8]` byte buffers; future major versions may migrate to `Slice[U8]` / structured error types alongside `std.crypto`.
+- **API surface**: Fallible functions return structured `PqcError` (`PqcErrorKind` + `message`); byte buffers use `List[U8]` (future major versions may migrate to `Slice[U8]` alongside `std.crypto`).
 - **Single-threaded pure arithmetic**: Uses exact integer arithmetic without hardware SIMD/SHA-3 acceleration.
 
 ## Security Notes

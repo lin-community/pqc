@@ -30,7 +30,7 @@
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.1.1"
+"lin-community/pqc" = "0.2.0"
 ```
 
 ```bash
@@ -141,9 +141,13 @@ pub fun Main() -> I64 {
 
 ## API 概览
 
+### 错误类型 (`src/error.lin`)
+- `PqcErrorKind`：`InvalidInput`、`InvalidKey`、`InvalidCiphertext`、`InvalidSignature`、`LimitExceeded`、`Internal`（实现 `Eq`、`ToString`）
+- `PqcError { kind: PqcErrorKind, message: String }` 及 `PqcError.New(kind, message)`（实现 `Eq`、`ToString`）
+
 ### 工具函数 (`src/pqc.lin`)
 - `StringToBytes(s: String) -> List[U8]`、`BytesToString(bytes: List[U8]) -> String`
-- `BytesToHex(bytes: List[U8]) -> String`、`HexToBytes(hex: String) -> List[U8] ! String`
+- `BytesToHex(bytes: List[U8]) -> String`、`HexToBytes(hex: String) -> List[U8] ! PqcError`
 - `EqualBytes(a: List[U8], b: List[U8]) -> Bool` — 常数时间字节比较
 - `ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — 常数时间条件字节选择
 
@@ -184,7 +188,7 @@ pub fun Main() -> I64 {
 ## 已知限制
 
 - **高层 GC 语言限制**：无汇编级常数时间保证，且密钥材料（`List[U8]`）离开作用域后无法保证堆内存自动清零。
-- **API 形态**：当前版本返回 `! String` 错误与 `List[U8]` 字节缓冲；后续主版本可能随 `std.crypto` 演进迁移至 `Slice[U8]` 与结构化错误类型。
+- **API 形态**：可失败函数统一返回结构化 `PqcError`（`PqcErrorKind` + `message`）；字节缓冲使用 `List[U8]`（后续主版本可能随 `std.crypto` 演进迁移至 `Slice[U8]`）。
 - **单线程纯算术**：全部采用精确整数算术，未使用硬件 SIMD 或 SHA-3 指令加速。
 
 ## 安全说明

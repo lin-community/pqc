@@ -395,9 +395,13 @@ fun KPkeDecrypt(params: MlKemParams, dkPke: List[U8], ct: List[U8]) -> List[U8] 
 
 /// FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
 /// Requires 32-byte seeds `d` and `z`.
-pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> MlKemKeyPair ! String {
-	if d.Len() != 32 { return .Err("mlkem: seed d must be 32 bytes") }
-	if z.Len() != 32 { return .Err("mlkem: seed z must be 32 bytes") }
+pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> MlKemKeyPair ! PqcError {
+	if d.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: seed d must be 32 bytes"))
+	}
+	if z.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: seed z must be 32 bytes"))
+	}
 
 	let pke = KPkeKeyGen(params, d)
 	let hEk = Sha3_256(pke.ek)
@@ -421,13 +425,15 @@ pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> Ml
 
 /// FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m).
 /// Performs FIPS 203 Section 7.2 input validation (length and modulus check) on `ek`.
-pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> MlKemEncapsResult ! String {
-	if m.Len() != 32 { return .Err("mlkem: randomness m must be 32 bytes") }
+pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> MlKemEncapsResult ! PqcError {
+	if m.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: randomness m must be 32 bytes"))
+	}
 	if ek.Len() != params.ekSize {
-		return .Err("mlkem: invalid encapsulation key length")
+		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid encapsulation key length"))
 	}
 	if !MlKemValidateEkModulus(params.k, ek) {
-		return .Err("mlkem: encapsulation key failed FIPS 203 modulus check")
+		return .Err(PqcError.New(.InvalidKey, "mlkem: encapsulation key failed FIPS 203 modulus check"))
 	}
 
 	let hEk = Sha3_256(ek)
@@ -440,11 +446,13 @@ pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> M
 
 /// FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) with implicit rejection.
 /// Performs FIPS 203 Section 7.3 validation (lengths and `H(ek) == h`) and constant-time selection.
-pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! String {
+pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! PqcError {
 	if dk.Len() != params.dkSize {
-		return .Err("mlkem: invalid decapsulation key length")
+		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid decapsulation key length"))
 	}
-	if ct.Len() != params.ctSize { return .Err("mlkem: invalid ciphertext length") }
+	if ct.Len() != params.ctSize {
+		return .Err(PqcError.New(.InvalidCiphertext, "mlkem: invalid ciphertext length"))
+	}
 
 	let pkeDkEnd = 384 * params.k
 	let ekEnd = pkeDkEnd + params.ekSize
@@ -457,7 +465,7 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 
 	// FIPS 203 Section 7.3 hash check: H(ek_PKE) must equal stored h
 	if !EqualBytes(Sha3_256(ekPke), h) {
-		return .Err("mlkem: decapsulation key failed FIPS 203 hash check")
+		return .Err(PqcError.New(.InvalidKey, "mlkem: decapsulation key failed FIPS 203 hash check"))
 	}
 
 	let mPrime = KPkeDecrypt(params, dkPke, ct)
@@ -474,28 +482,28 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 }
 
 /// FIPS 203 Algorithm 19: Randomized ML-KEM.KeyGen using the OS CSPRNG (`std.rand`).
-pub fun MlKemKeyGen(params: MlKemParams) -> MlKemKeyPair ! String {
+pub fun MlKemKeyGen(params: MlKemParams) -> MlKemKeyPair ! PqcError {
 	let d = match rand.RandomBytes(32) {
 		.Ok(b) => b
-		.Err(_) => return .Err("mlkem: CSPRNG failure generating d")
+		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating d"))
 	}
 	let z = match rand.RandomBytes(32) {
 		.Ok(b) => b
-		.Err(_) => return .Err("mlkem: CSPRNG failure generating z")
+		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating z"))
 	}
 	MlKemKeyGenInternal(params, d, z)
 }
 
 /// FIPS 203 Algorithm 20: Randomized ML-KEM.Encaps using the OS CSPRNG (`std.rand`).
-pub fun MlKemEncaps(params: MlKemParams, ek: List[U8]) -> MlKemEncapsResult ! String {
+pub fun MlKemEncaps(params: MlKemParams, ek: List[U8]) -> MlKemEncapsResult ! PqcError {
 	let m = match rand.RandomBytes(32) {
 		.Ok(b) => b
-		.Err(_) => return .Err("mlkem: CSPRNG failure generating m")
+		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating m"))
 	}
 	MlKemEncapsInternal(params, ek, m)
 }
 
 /// FIPS 203 Algorithm 21: ML-KEM.Decaps (with full Section 7.3 validation and implicit rejection).
-pub fun MlKemDecaps(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! String {
+pub fun MlKemDecaps(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! PqcError {
 	MlKemDecapsInternal(params, dk, ct)
 }

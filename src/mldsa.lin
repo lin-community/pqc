@@ -99,8 +99,10 @@ pub struct MlDsaKeyPair {
 }
 
 /// Builds the pure ML-DSA domain-separated message `M' = 0x00 || len(ctx) || ctx || msg`.
-pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> List[U8] ! String {
-	if ctx.Len() > 255 { return .Err("mldsa: context length exceeds 255 bytes") }
+pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
+	if ctx.Len() > 255 {
+		return .Err(PqcError.New(.LimitExceeded, "mldsa: context length exceeds 255 bytes"))
+	}
 	let out: List[U8] = []
 	out.Push(0x00 as U8)
 	out.Push(ctx.Len() as U8)
@@ -115,8 +117,10 @@ pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> List[U8] ! String {
 
 /// FIPS 204 Algorithm 6: Deterministic ML-DSA.KeyGen_internal(xi).
 /// Requires a 32-byte seed `xi`.
-pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair ! String {
-	if xi.Len() != 32 { return .Err("mldsa: seed xi must be 32 bytes") }
+pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair ! PqcError {
+	if xi.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mldsa: seed xi must be 32 bytes"))
+	}
 
 	// (rho, rho', K) = SHAKE256(xi || k || l, 128)
 	var sp = KeccakSponge.NewShake256()
@@ -192,8 +196,10 @@ pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair !
 
 /// FIPS 204 Algorithm 7: ML-DSA.Sign_internal(sk, M', rnd).
 /// Pass 32 zero bytes for `rnd` for deterministic signing, or 32 random bytes for hedged signing.
-pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], rnd: List[U8]) -> List[U8] ! String {
-	if rnd.Len() != 32 { return .Err("mldsa: rnd must be 32 bytes") }
+pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], rnd: List[U8]) -> List[U8] ! PqcError {
+	if rnd.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mldsa: rnd must be 32 bytes"))
+	}
 	let dec = try MlDsaSkDecodeArr(params, sk)
 
 	let s1Hat: List[Array[I64, 256]] = []
@@ -358,7 +364,7 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 
 		return .Ok(MlDsaSigEncodeArr(params, cTilde, z, h))
 	}
-	.Err("mldsa: signing exceeded maximum rejection iterations")
+	.Err(PqcError.New(.LimitExceeded, "mldsa: signing exceeded maximum rejection iterations"))
 }
 
 /// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
@@ -439,26 +445,26 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 }
 
 /// FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
-pub fun MlDsaKeyGen(params: MlDsaParams) -> MlDsaKeyPair ! String {
+pub fun MlDsaKeyGen(params: MlDsaParams) -> MlDsaKeyPair ! PqcError {
 	let xi = match rand.RandomBytes(32) {
 		.Ok(b) => b
-		.Err(_) => return .Err("mldsa: CSPRNG failure generating xi")
+		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating xi"))
 	}
 	MlDsaKeyGenInternal(params, xi)
 }
 
 /// FIPS 204 Algorithm 2: Hedged ML-DSA.Sign(sk, M, ctx) using the OS CSPRNG (`std.rand`).
-pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! String {
+pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	let mPrime = try MlDsaBuildMPrime(msg, ctx)
 	let rnd = match rand.RandomBytes(32) {
 		.Ok(b) => b
-		.Err(_) => return .Err("mldsa: CSPRNG failure generating rnd")
+		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating rnd"))
 	}
 	MlDsaSignInternal(params, sk, mPrime, rnd)
 }
 
 /// FIPS 204 Section 5.2: Deterministic ML-DSA.Sign(sk, M, ctx) with `rnd = 0^32`.
-pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! String {
+pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	let mPrime = try MlDsaBuildMPrime(msg, ctx)
 	let zeroRnd: List[U8] = []
 	var i: I64 = 0
@@ -470,7 +476,7 @@ pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8],
 }
 
 /// FIPS 204 Algorithm 3: ML-DSA.Verify(pk, M, sig, ctx).
-pub fun MlDsaVerify(params: MlDsaParams, pk: List[U8], msg: List[U8], sig: List[U8], ctx: List[U8]) -> Bool ! String {
+pub fun MlDsaVerify(params: MlDsaParams, pk: List[U8], msg: List[U8], sig: List[U8], ctx: List[U8]) -> Bool ! PqcError {
 	let mPrime = try MlDsaBuildMPrime(msg, ctx)
 	.Ok(MlDsaVerifyInternal(params, pk, mPrime, sig))
 }
