@@ -1,6 +1,6 @@
 [package]
 name = "pqc"
-version = "0.1.4"
+version = "0.1.5"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin Post-Quantum Cryptography: FIPS 202 (SHA-3, SHAKE), FIPS 203 (ML-KEM-512/768/1024), and FIPS 204 (ML-DSA-44/65/87)."

@@ -1,0 +1,446 @@
+//! NIST FIPS 204 ML-DSA bit packing, hint coding, sampling, and key/signature serialization.
+
+struct MlDsaDecodedSk {
+	rho: List[U8]
+	kSeed: List[U8]
+	tr: List[U8]
+	s1: List[Array[I64, 256]]
+	s2: List[Array[I64, 256]]
+	t0: List[Array[I64, 256]]
+}
+
+struct MlDsaDecodedSig {
+	cTilde: List[U8]
+	z: List[Array[I64, 256]]
+	h: List[Array[I64, 256]]
+}
+
+/// Packs 256 unsigned `bits`-bit integers in little-endian bit order into `32 * bits` bytes.
+fun MlDsaPackBitsArr(bits: I64, vals: Array[I64, 256]) -> List[U8] {
+	let outLen = 32 * bits
+	let out: List[U8] = []
+	var k: I64 = 0
+	for k < outLen {
+		out.Push(0 as U8)
+		k += 1
+	}
+	var bitPos: I64 = 0
+	var i: I64 = 0
+	for i < 256 {
+		var v = vals[i]
+		var j: I64 = 0
+		for j < bits {
+			if v & 1 != 0 {
+				let byteIdx = bitPos >> 3
+				let bitOff = bitPos & 7
+				out.Set(byteIdx, out[byteIdx] | (1 << bitOff) as U8)
+			}
+			v = v >> 1
+			bitPos += 1
+			j += 1
+		}
+		i += 1
+	}
+	out
+}
+
+/// Unpacks `32 * bits` bytes starting at `off` into 256 unsigned `bits`-bit integers.
+fun MlDsaUnpackBitsArr(bits: I64, data: List[U8], off: I64) -> Array[I64, 256] {
+	var out: Array[I64, 256] = Array.Zero()
+	var bitPos: I64 = 0
+	var i: I64 = 0
+	for i < 256 {
+		var val: I64 = 0
+		var j: I64 = 0
+		for j < bits {
+			let byteIdx = off + (bitPos >> 3)
+			let bitOff = bitPos & 7
+			let bit = data[byteIdx] as I64 >> bitOff & 1
+			val = val | bit << j
+			bitPos += 1
+			j += 1
+		}
+		out[i] = val
+		i += 1
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 17: BitPack(w, a, b) packing `b - w[i]` in `bits` bits (expects centered `w[i]`).
+fun MlDsaBitPackArr(w: Array[I64, 256], b: I64, bits: I64) -> List[U8] {
+	var shifted: Array[I64, 256] = Array.Zero()
+	var i: I64 = 0
+	for i < 256 {
+		shifted[i] = b - w[i]
+		i += 1
+	}
+	MlDsaPackBitsArr(bits, shifted)
+}
+
+/// FIPS 204 Algorithm 19: BitUnpack returning canonical `[0, q-1]` polynomial coefficients `ModQ(b - u)`.
+fun MlDsaBitUnpackModQArr(data: List[U8], off: I64, b: I64, bits: I64) -> Array[I64, 256] {
+	var out = MlDsaUnpackBitsArr(bits, data, off)
+	var i: I64 = 0
+	for i < 256 {
+		out[i] = MlDsaModQ(b - out[i])
+		i += 1
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 20: HintBitPack(h).
+fun MlDsaHintBitPackArr(params: MlDsaParams, h: List[Array[I64, 256]]) -> List[U8] {
+	let total = params.omega + params.k
+	let y: List[U8] = []
+	var z: I64 = 0
+	for z < total {
+		y.Push(0 as U8)
+		z += 1
+	}
+	var index: I64 = 0
+	var i: I64 = 0
+	for i < params.k {
+		let hi = h[i]
+		var j: I64 = 0
+		for j < 256 {
+			if hi[j] != 0 {
+				y.Set(index, j as U8)
+				index += 1
+			}
+			j += 1
+		}
+		y.Set(params.omega + i, index as U8)
+		i += 1
+	}
+	y
+}
+
+/// FIPS 204 Algorithm 21: HintBitUnpack(y) with strict canonical encoding validation.
+fun MlDsaHintBitUnpackArr(params: MlDsaParams, data: List[U8], off: I64) -> List[Array[I64, 256]] ! String {
+	let h: List[Array[I64, 256]] = []
+	var i: I64 = 0
+	for i < params.k {
+		h.Push(Array.Zero())
+		i += 1
+	}
+	var index: I64 = 0
+	i = 0
+	for i < params.k {
+		let limit = data[off + params.omega + i] as I64
+		if limit < index || limit > params.omega {
+			return .Err("mldsa: invalid hint count")
+		}
+		let first = index
+		var hi = h[i]
+		for index < limit {
+			if index > first && data[off + index - 1] >= data[off + index] {
+				return .Err("mldsa: non-increasing hint indices")
+			}
+			hi[data[off + index] as I64] = 1
+			index += 1
+		}
+		h.Set(i, hi)
+		i += 1
+	}
+	for index < params.omega {
+		if data[off + index] != 0 as U8 { return .Err("mldsa: non-zero hint padding") }
+		index += 1
+	}
+	.Ok(h)
+}
+
+/// FIPS 204 Algorithm 29: SampleInBall(rho) via SHAKE256.
+fun MlDsaSampleInBallArr(tau: I64, rho: List[U8]) -> Array[I64, 256] {
+	var sp = KeccakSponge.NewShake256()
+	sp.Absorb(rho)
+	sp.Finalize()
+
+	let signBytes = sp.Squeeze(8)
+	var c: Array[I64, 256] = Array.Zero()
+
+	var i: I64 = 256 - tau
+	var signIdx: I64 = 0
+	for i < 256 {
+		var j: I64 = sp.SqueezeByte() as I64
+		for j > i {
+			j = sp.SqueezeByte() as I64
+		}
+		c[i] = c[j]
+		let signBit = signBytes[signIdx >> 3] as I64 >> (signIdx & 7) & 1
+		c[j] = if signBit == 1 { 8380416 } else { 1 }
+		signIdx += 1
+		i += 1
+	}
+	c
+}
+
+/// FIPS 204 Algorithm 30: RejNTTPoly(rho || s || r) via SHAKE128.
+fun MlDsaRejNttPolyArr(rho: List[U8], s: U8, r: U8) -> Array[I64, 256] {
+	var sp = KeccakSponge.NewShake128()
+	sp.Absorb(rho)
+	sp.AbsorbByte(s)
+	sp.AbsorbByte(r)
+	sp.Finalize()
+
+	var a: Array[I64, 256] = Array.Zero()
+	var n: I64 = 0
+	for n < 256 {
+		let b0 = sp.SqueezeByte() as I64
+		let b1 = sp.SqueezeByte() as I64
+		let b2 = sp.SqueezeByte() as I64 & 0x7F
+		let z = b0 + (b1 << 8) + (b2 << 16)
+		if z < MLDSA_Q {
+			a[n] = z
+			n += 1
+		}
+	}
+	a
+}
+
+/// FIPS 204 Algorithm 31: RejBoundedPoly(rho' || le16(nonce)) via SHAKE256.
+/// Returns signed centered coefficients in `[-eta, eta]`.
+fun MlDsaRejBoundedPolyArr(eta: I64, rhoPrime: List[U8], nonce: I64) -> Array[I64, 256] {
+	var sp = KeccakSponge.NewShake256()
+	sp.Absorb(rhoPrime)
+	sp.AbsorbByte((nonce & 0xFF) as U8)
+	sp.AbsorbByte((nonce >> 8 & 0xFF) as U8)
+	sp.Finalize()
+
+	var a: Array[I64, 256] = Array.Zero()
+	var n: I64 = 0
+	for n < 256 {
+		let z = sp.SqueezeByte() as I64
+		let z0 = z & 0x0F
+		let z1 = z >> 4
+		if eta == 2 {
+			if z0 < 15 {
+				a[n] = 2 - z0 % 5
+				n += 1
+			}
+			if z1 < 15 && n < 256 {
+				a[n] = 2 - z1 % 5
+				n += 1
+			}
+		} else {
+			if z0 < 9 {
+				a[n] = 4 - z0
+				n += 1
+			}
+			if z1 < 9 && n < 256 {
+				a[n] = 4 - z1
+				n += 1
+			}
+		}
+	}
+	a
+}
+
+/// FIPS 204 Algorithm 32: ExpandA(rho) producing k x l matrix in NTT domain.
+fun MlDsaExpandAArr(params: MlDsaParams, rho: List[U8]) -> List[List[Array[I64, 256]]] {
+	let mat: List[List[Array[I64, 256]]] = []
+	var r: I64 = 0
+	for r < params.k {
+		let row: List[Array[I64, 256]] = []
+		var s: I64 = 0
+		for s < params.l {
+			row.Push(MlDsaRejNttPolyArr(rho, s as U8, r as U8))
+			s += 1
+		}
+		mat.Push(row)
+		r += 1
+	}
+	mat
+}
+
+/// FIPS 204 Algorithm 34: ExpandMask(rho'', mu) returning `l` polynomials in `[0, q-1]`.
+fun MlDsaExpandMaskArr(params: MlDsaParams, rhoDoublePrime: List[U8], mu: I64) -> List[Array[I64, 256]] {
+	let y: List[Array[I64, 256]] = []
+	let outLen = 32 * params.gamma1Bits
+	var r: I64 = 0
+	for r < params.l {
+		let idx = mu + r
+		var sp = KeccakSponge.NewShake256()
+		sp.Absorb(rhoDoublePrime)
+		sp.AbsorbByte((idx & 0xFF) as U8)
+		sp.AbsorbByte((idx >> 8 & 0xFF) as U8)
+		let v = sp.Squeeze(outLen)
+		y.Push(MlDsaBitUnpackModQArr(v, 0, params.gamma1, params.gamma1Bits))
+		r += 1
+	}
+	y
+}
+
+/// FIPS 204 Algorithm 28: w1Encode(w1).
+fun MlDsaW1EncodeArr(params: MlDsaParams, w1: List[Array[I64, 256]]) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < params.k {
+		for b in MlDsaPackBitsArr(params.w1Bits, w1[i]) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 22: pkEncode(rho, t1).
+fun MlDsaPkEncodeArr(params: MlDsaParams, rho: List[U8], t1: List[Array[I64, 256]]) -> List[U8] {
+	let out: List[U8] = []
+	for b in rho {
+		out.Push(b)
+	}
+	var i: I64 = 0
+	for i < params.k {
+		for b in MlDsaPackBitsArr(10, t1[i]) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 24: skEncode(rho, K, tr, s1, s2, t0) where s1, s2, t0 are signed centered.
+fun MlDsaSkEncodeArr(params: MlDsaParams, rho: List[U8], kSeed: List[U8], tr: List[U8], s1: List[Array[I64, 256]], s2: List[Array[I64, 256]], t0: List[Array[I64, 256]]) -> List[U8] {
+	let out: List[U8] = []
+	for b in rho {
+		out.Push(b)
+	}
+	for b in kSeed {
+		out.Push(b)
+	}
+	for b in tr {
+		out.Push(b)
+	}
+	var i: I64 = 0
+	for i < params.l {
+		for b in MlDsaBitPackArr(s1[i], params.eta, params.etaBits) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	i = 0
+	for i < params.k {
+		for b in MlDsaBitPackArr(s2[i], params.eta, params.etaBits) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	i = 0
+	for i < params.k {
+		for b in MlDsaBitPackArr(t0[i], 4096, 13) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 25: skDecode(sk) returning polynomials in canonical `[0, q-1]`.
+fun MlDsaSkDecodeArr(params: MlDsaParams, sk: List[U8]) -> MlDsaDecodedSk ! String {
+	if sk.Len() != params.skSize { return .Err("mldsa: invalid secret key length") }
+	let rho = SliceBytes(sk, 0, 32)
+	let kSeed = SliceBytes(sk, 32, 64)
+	let tr = SliceBytes(sk, 64, 128)
+	var off: I64 = 128
+
+	let sPolyBytes = 32 * params.etaBits
+	let maxEtaRaw = 2 * params.eta
+
+	let s1: List[Array[I64, 256]] = []
+	var i: I64 = 0
+	for i < params.l {
+		var poly = MlDsaUnpackBitsArr(params.etaBits, sk, off)
+		var c: I64 = 0
+		for c < 256 {
+			let u = poly[c]
+			if u > maxEtaRaw {
+				return .Err("mldsa: secret key s1 coefficient out of range")
+			}
+			poly[c] = MlDsaModQ(params.eta - u)
+			c += 1
+		}
+		s1.Push(poly)
+		off += sPolyBytes
+		i += 1
+	}
+
+	let s2: List[Array[I64, 256]] = []
+	i = 0
+	for i < params.k {
+		var poly = MlDsaUnpackBitsArr(params.etaBits, sk, off)
+		var c: I64 = 0
+		for c < 256 {
+			let u = poly[c]
+			if u > maxEtaRaw {
+				return .Err("mldsa: secret key s2 coefficient out of range")
+			}
+			poly[c] = MlDsaModQ(params.eta - u)
+			c += 1
+		}
+		s2.Push(poly)
+		off += sPolyBytes
+		i += 1
+	}
+
+	let t0: List[Array[I64, 256]] = []
+	i = 0
+	for i < params.k {
+		t0.Push(MlDsaBitUnpackModQArr(sk, off, 4096, 13))
+		off += 416
+		i += 1
+	}
+
+	.Ok(MlDsaDecodedSk{
+		rho: rho
+		kSeed: kSeed
+		tr: tr
+		s1: s1
+		s2: s2
+		t0: t0
+	})
+}
+
+/// FIPS 204 Algorithm 26: sigEncode(cTilde, z, h) where z is in canonical `[0, q-1]`.
+fun MlDsaSigEncodeArr(params: MlDsaParams, cTilde: List[U8], z: List[Array[I64, 256]], h: List[Array[I64, 256]]) -> List[U8] {
+	let out: List[U8] = []
+	for b in cTilde {
+		out.Push(b)
+	}
+	var i: I64 = 0
+	for i < params.l {
+		let zi = z[i]
+		var centered: Array[I64, 256] = Array.Zero()
+		var c: I64 = 0
+		for c < 256 {
+			centered[c] = MlDsaCentered(zi[c])
+			c += 1
+		}
+		for b in MlDsaBitPackArr(centered, params.gamma1, params.gamma1Bits) {
+			out.Push(b)
+		}
+		i += 1
+	}
+	for b in MlDsaHintBitPackArr(params, h) {
+		out.Push(b)
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 27: sigDecode(sig).
+fun MlDsaSigDecodeArr(params: MlDsaParams, sig: List[U8]) -> MlDsaDecodedSig ! String {
+	if sig.Len() != params.sigSize {
+		return .Err("mldsa: invalid signature length")
+	}
+	let cTilde = SliceBytes(sig, 0, params.lambdaBytes)
+	var off = params.lambdaBytes
+	let zPolyBytes = 32 * params.gamma1Bits
+	let z: List[Array[I64, 256]] = []
+	var i: I64 = 0
+	for i < params.l {
+		z.Push(MlDsaBitUnpackModQArr(sig, off, params.gamma1, params.gamma1Bits))
+		off += zPolyBytes
+		i += 1
+	}
+	let h = try MlDsaHintBitUnpackArr(params, sig, off)
+	.Ok(MlDsaDecodedSig{ cTilde: cTilde; z: z; h: h })
+}
