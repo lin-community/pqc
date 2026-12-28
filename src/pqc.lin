@@ -102,12 +102,31 @@ fun SliceBytes(data: List[U8], start: I64, end: I64) -> List[U8] {
 }
 
 fun ConcatBytes(a: List[U8], b: List[U8]) -> List[U8] {
-	let out: List[U8] = []
-	for x in a {
-		out.Push(x)
+	let out = List[U8].WithCapacity(a.Len() + b.Len())
+	if a.Len() > 0 {
+		out.AppendSlice(a.AsSlice())
 	}
-	for x in b {
-		out.Push(x)
+	if b.Len() > 0 {
+		out.AppendSlice(b.AsSlice())
+	}
+	out
+}
+
+fun ZeroBytes(n: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(n)
+	if n > 0 {
+		// SAFETY: WithCapacity(n) reserves at least n bytes; ZeroBytes immediately zeroes all n bytes.
+		unsafe {
+			out.SetLen(n)
+			fixed (out) {
+				let p = out.AsPtr()
+				var i: I64 = 0
+				for i < n {
+					*(p + i) = 0 as U8
+					i += 1
+				}
+			}
+		}
 	}
 	out
 }

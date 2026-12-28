@@ -1072,3 +1072,87 @@ fun TestMlDsaNttAndPolyDifferential(t: ^testing.Test) {
 		trial += 1
 	}
 }
+
+@Test
+fun TestDivisionFreeCompressDecomposeAndBitPackParity(t: ^testing.Test) {
+	// Exhaustive FIPS 203 Compress_d parity over all x in 0..3328 and d in {1, 4, 5, 10, 11}.
+	for d in [1, 4, 5, 10, 11] {
+		let mask = (1 << d) - 1
+		var x: I64 = 0
+		for x < 3329 {
+			let expected = ((x << d) + 1664) / 3329 & mask
+			t.Equal(MlKemCompress(d, x), expected)
+			x += 1
+		}
+	}
+
+	// FIPS 204 Decompose parity across critical wrap-around boundaries & sampled range for both gamma2 values.
+	for g2 in [95232, 261888] {
+		let g2x2 = g2 << 1
+		var r: I64 = 0
+		for r < 8380417 {
+			let dec = MlDsaDecompose(g2, r)
+			var r0 = r % g2x2
+			if r0 > g2 {
+				r0 -= g2x2
+			}
+			var r1: I64 = 0
+			if r - r0 == 8380416 {
+				r1 = 0
+				r0 -= 1
+			} else {
+				r1 = (r - r0) / g2x2
+			}
+			t.Equal(dec.r1, r1)
+			t.Equal(dec.r0, r0)
+			// Dense around boundaries, strided across interior for fast test runtime
+			if r < 256 || r > 8380160 || r % g2 < 8 || r % g2 > g2 - 8 {
+				r += 1
+			} else {
+				r += 997
+			}
+		}
+	}
+
+	// Specialized ML-KEM byte-pack/unpack round-trip across all widths d in {1, 4, 5, 10, 11, 12}.
+	for d in [1, 4, 5, 10, 11, 12] {
+		let mod = if d == 12 { 3329 } else { 1 << d }
+		var src: Array[I64, 256] = Array.Zero()
+		var i: I64 = 0
+		for i < 256 {
+			src[i] = (i * 257 + d * 17) % mod
+			i += 1
+		}
+		let enc = MlKemByteEncodeArr(d, src)
+		t.Equal(enc.Len(), 32 * d)
+		let dec = MlKemByteDecodeSliceArr(d, enc.AsSlice(), 0)
+		i = 0
+		for i < 256 {
+			t.Equal(dec[i], src[i])
+			i += 1
+		}
+	}
+
+	// Specialized ML-DSA byte-pack/unpack round-trip across all widths bits in {3, 4, 6, 10, 13, 18, 20}.
+	for bits in [3, 4, 6, 10, 13, 18, 20] {
+		let mask = (1 << bits) - 1
+		var src: Array[I64, 256] = Array.Zero()
+		var i: I64 = 0
+		for i < 256 {
+			src[i] = i * 7919 + bits * 131 + i * i * 3 & mask
+			i += 1
+		}
+		let buf = ZeroBytes(32 * bits)
+		let dst: Array[I64, 256] = Array.Zero()
+		// SAFETY: `src` and `dst` are fixed 256-element stack arrays; `buf` has length `32 * bits`.
+		unsafe {
+			MlDsaPackBitsPtr(bits, src.AsPtr(), buf.AsSlice(), 0)
+			MlDsaUnpackBitsIntoPtr(bits, buf.AsSlice(), 0, dst.AsPtr())
+		}
+		i = 0
+		for i < 256 {
+			t.Equal(dst[i], src[i])
+			i += 1
+		}
+	}
+}

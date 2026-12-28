@@ -46,7 +46,6 @@ def MlDsaParams {
 	}
 
 	/// ML-DSA-65 (NIST security category 3): pk=1952, sk=4032, sig=3309.
-
 	pub fun MlDsa65() -> MlDsaParams {
 		MlDsaParams{
 			name: "ML-DSA-65"
@@ -69,7 +68,6 @@ def MlDsaParams {
 	}
 
 	/// ML-DSA-87 (NIST security category 5): pk=2592, sk=4896, sig=4627.
-
 	pub fun MlDsa87() -> MlDsaParams {
 		MlDsaParams{
 			name: "ML-DSA-87"
@@ -103,20 +101,20 @@ pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	if ctx.Len() > 255 {
 		return .Err(PqcError.New(.LimitExceeded, "mldsa: context length exceeds 255 bytes"))
 	}
-	let out: List[U8] = []
+	let out = List[U8].WithCapacity(2 + ctx.Len() + msg.Len())
 	out.Push(0x00 as U8)
 	out.Push(ctx.Len() as U8)
-	for b in ctx {
-		out.Push(b)
+	if ctx.Len() > 0 {
+		out.AppendSlice(ctx.AsSlice())
 	}
-	for b in msg {
-		out.Push(b)
+	if msg.Len() > 0 {
+		out.AppendSlice(msg.AsSlice())
 	}
 	.Ok(out)
 }
 
 /// FIPS 204 Algorithm 6: Deterministic ML-DSA.KeyGen_internal(xi).
-/// Requires a 32-byte seed `xi`.
+/// Requires a 32-byte seed `xi`. Streams `A_hat` row-by-row with only 2 heap allocations (`pk`, `sk`).
 pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair ! PqcError {
 	if xi.Len() != 32 {
 		return .Err(PqcError.New(.InvalidInput, "mldsa: seed xi must be 32 bytes"))
@@ -127,70 +125,95 @@ pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair !
 	sp.Absorb(xi)
 	sp.AbsorbByte(params.k as U8)
 	sp.AbsorbByte(params.l as U8)
-	let expanded = sp.Squeeze(128)
-	let rho = SliceBytes(expanded, 0, 32)
-	let rhoPrime = SliceBytes(expanded, 32, 96)
-	let kSeed = SliceBytes(expanded, 96, 128)
+	let expanded: Array[U8, 128] = Array.Zero()
+	sp.SqueezeInto(expanded.AsSlice())
+	let rho = expanded.AsSlice()[0..32]
+	let rhoPrime = expanded.AsSlice()[32..96]
+	let kSeed = expanded.AsSlice()[96..128]
 
-	let aHat = MlDsaExpandAArr(params, rho)
-
-	// ExpandS(rho') -> signed centered s1, s2; pre-scale s1Hat into Montgomery domain
-	let s1Centered: List[Array[I64, 256]] = []
-	let s1HatMont: List[Array[I64, 256]] = []
+	let pk = ZeroBytes(params.pkSize)
+	let sk = ZeroBytes(params.skSize)
+	let pkSl = pk.AsSlice()
+	let skSl = sk.AsSlice()
 	var i: I64 = 0
-	for i < params.l {
-		let p = MlDsaRejBoundedPolyArr(params.eta, rhoPrime, i)
-		s1Centered.Push(p)
-		var pMod: Array[I64, 256] = Array.Zero()
-		var c: I64 = 0
-		for c < 256 {
-			pMod[c] = MlDsaModQ(p[c])
-			c += 1
-		}
-		MlDsaNttArr(var pMod)
-		s1HatMont.Push(MlDsaToMontArr(pMod))
+	for i < 32 {
+		pkSl[i] = rho[i]
+		skSl[i] = rho[i]
+		skSl[32 + i] = kSeed[i]
 		i += 1
 	}
 
-	let s2Centered: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		s2Centered.Push(MlDsaRejBoundedPolyArr(params.eta, rhoPrime, i + params.l))
-		i += 1
+	let sStride = 32 * params.etaBits
+	// All FIPS 204 parameter sets have l <= 7, so l * 256 <= 1792 entries fit on the stack.
+	let s1HatMont: Array[I64, 1792] = Array.Zero()
+	let polyBuf: Array[I64, 256] = Array.Zero()
+	let aijBuf: Array[I64, 256] = Array.Zero()
+	let accBuf: Array[I64, 256] = Array.Zero()
+	let t1Buf: Array[I64, 256] = Array.Zero()
+	let t0Buf: Array[I64, 256] = Array.Zero()
+
+	// SAFETY: `params.l <= 7`; all working arrays are fixed stack arrays; slice offsets stay inside `pk`/`sk`.
+	unsafe {
+		let s1p = s1HatMont.AsPtr()
+		let pp = polyBuf.AsPtr()
+		let aijp = aijBuf.AsPtr()
+		let accp = accBuf.AsPtr()
+		let t1p = t1Buf.AsPtr()
+		let t0p = t0Buf.AsPtr()
+
+		var skOff: I64 = 128
+		i = 0
+		for i < params.l {
+			MlDsaRejBoundedPolyIntoPtr(params.eta, rhoPrime, i, pp)
+			MlDsaBitPackPtr(pp, params.eta, params.etaBits, skSl, skOff)
+			skOff += sStride
+			let dst = s1p + (i << 8)
+			var c: I64 = 0
+			for c < 256 {
+				dst[c] = MlDsaModQ(pp[c])
+				c += 1
+			}
+			MlDsaNttPtr(dst)
+			MlDsaToMontPtr(dst, dst)
+			i += 1
+		}
+
+		let s2SkOff = skOff
+		let t0SkOff = s2SkOff + params.k * sStride
+		i = 0
+		for i < params.k {
+			MlDsaRejBoundedPolyIntoPtr(params.eta, rhoPrime, i + params.l, pp)
+			MlDsaBitPackPtr(pp, params.eta, params.etaBits, skSl, s2SkOff + i * sStride)
+
+			var c: I64 = 0
+			for c < 256 {
+				accp[c] = 0
+				c += 1
+			}
+			var j: I64 = 0
+			for j < params.l {
+				MlDsaRejNttPolyIntoPtr(rho, j as U8, i as U8, aijp)
+				MlDsaMulAccumMontPtr(accp, aijp, s1p + (j << 8))
+				j += 1
+			}
+			MlDsaInvNttPtr(accp)
+			c = 0
+			for c < 256 {
+				let tv = MlDsaAddMod(accp[c], MlDsaModQ(pp[c]))
+				let pr = MlDsaPower2Round(tv)
+				t1p[c] = pr.r1
+				t0p[c] = pr.r0
+				c += 1
+			}
+			MlDsaPackBitsPtr(10, t1p, pkSl, 32 + 320 * i)
+			MlDsaBitPackPtr(t0p, 4096, 13, skSl, t0SkOff + 416 * i)
+			i += 1
+		}
 	}
 
-	// t = InvNTT(A_hat * s1Hat) + s2; (t1, t0) = Power2Round(t)
-	let t1: List[Array[I64, 256]] = []
-	let t0: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		var acc: Array[I64, 256] = Array.Zero()
-		var j: I64 = 0
-		for j < params.l {
-			MlDsaMulAccumMontArr(var acc, aHat[i][j], s1HatMont[j])
-			j += 1
-		}
-		MlDsaInvNttArr(var acc)
-		let s2i = s2Centered[i]
-		var pT1: Array[I64, 256] = Array.Zero()
-		var pT0: Array[I64, 256] = Array.Zero()
-		var c: I64 = 0
-		for c < 256 {
-			let s2Val = MlDsaModQ(s2i[c])
-			let tv = MlDsaAddMod(acc[c], s2Val)
-			let pr = MlDsaPower2Round(tv)
-			pT1[c] = pr.r1
-			pT0[c] = pr.r0
-			c += 1
-		}
-		t1.Push(pT1)
-		t0.Push(pT0)
-		i += 1
-	}
-
-	let pk = MlDsaPkEncodeArr(params, rho, t1)
-	let tr = Shake256(pk, 64)
-	let sk = MlDsaSkEncodeArr(params, rho, kSeed, tr, s1Centered, s2Centered, t0)
+	var trSp = KeccakSponge.NewShake256()
+	trSp.AbsorbSlice(pkSl)
+	trSp.SqueezeInto(skSl[64..128])
 	.Ok(MlDsaKeyPair{ pk: pk; sk: sk })
 }
 
@@ -200,260 +223,443 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 	if rnd.Len() != 32 {
 		return .Err(PqcError.New(.InvalidInput, "mldsa: rnd must be 32 bytes"))
 	}
-	let dec = try MlDsaSkDecodeArr(params, sk)
+	if sk.Len() != params.skSize {
+		return .Err(PqcError.New(.InvalidKey, "mldsa: invalid secret key length"))
+	}
 
-	let s1Hat: List[Array[I64, 256]] = []
-	var idx: I64 = 0
-	for idx < dec.s1.Len() {
-		var p = dec.s1[idx]
-		MlDsaNttArr(var p)
-		s1Hat.Push(p)
-		idx += 1
+	let skSl = sk.AsSlice()
+	let rho = skSl[0..32]
+	let kSeed = skSl[32..64]
+	let tr = skSl[64..128]
+
+	let l = params.l
+	let k = params.k
+	let sPolyBytes = 32 * params.etaBits
+	let maxEtaRaw = 2 * params.eta
+
+	// Single flat workspace for all signing polynomial vectors:
+	// [s1Hat: l][s2Hat: k][t0Hat: k][y: l][yHatMont: l][z: l][w: k][wMinusCs2: k]
+	let offS1: I64 = 0
+	let offS2 = offS1 + (l << 8)
+	let offT0 = offS2 + (k << 8)
+	let offY = offT0 + (k << 8)
+	let offYHatMont = offY + (l << 8)
+	let offZ = offYHatMont + (l << 8)
+	let offW = offZ + (l << 8)
+	let offWMinusCs2 = offW + (k << 8)
+	let workTotal = offWMinusCs2 + (k << 8)
+	// SAFETY: `work` is POD `I64`; every polynomial slice in `work` is fully written before any read.
+	let work = unsafe UninitI64s(workTotal)
+
+	// Decode & NTT s1, s2, t0 directly into flat workspace (zero intermediate allocations).
+	fixed (work) {
+		// SAFETY: `work` is pinned by `fixed` with `workTotal` entries.
+		unsafe {
+			let wp = work.AsPtr()
+			var skOff: I64 = 128
+			var i: I64 = 0
+			for i < l {
+				let p = wp + offS1 + (i << 8)
+				MlDsaUnpackBitsIntoPtr(params.etaBits, skSl, skOff, p)
+				var c: I64 = 0
+				for c < 256 {
+					let u = p[c]
+					if u > maxEtaRaw {
+						return .Err(PqcError.New(.InvalidKey, "mldsa: secret key s1 coefficient out of range"))
+					}
+					p[c] = MlDsaModQ(params.eta - u)
+					c += 1
+				}
+				MlDsaNttPtr(p)
+				skOff += sPolyBytes
+				i += 1
+			}
+			i = 0
+			for i < k {
+				let p = wp + offS2 + (i << 8)
+				MlDsaUnpackBitsIntoPtr(params.etaBits, skSl, skOff, p)
+				var c: I64 = 0
+				for c < 256 {
+					let u = p[c]
+					if u > maxEtaRaw {
+						return .Err(PqcError.New(.InvalidKey, "mldsa: secret key s2 coefficient out of range"))
+					}
+					p[c] = MlDsaModQ(params.eta - u)
+					c += 1
+				}
+				MlDsaNttPtr(p)
+				skOff += sPolyBytes
+				i += 1
+			}
+			i = 0
+			for i < k {
+				let p = wp + offT0 + (i << 8)
+				MlDsaBitUnpackModQIntoPtr(skSl, skOff, 4096, 13, p)
+				MlDsaNttPtr(p)
+				skOff += 416
+				i += 1
+			}
+		}
 	}
-	let s2Hat: List[Array[I64, 256]] = []
-	idx = 0
-	for idx < dec.s2.Len() {
-		var p = dec.s2[idx]
-		MlDsaNttArr(var p)
-		s2Hat.Push(p)
-		idx += 1
-	}
-	let t0Hat: List[Array[I64, 256]] = []
-	idx = 0
-	for idx < dec.t0.Len() {
-		var p = dec.t0[idx]
-		MlDsaNttArr(var p)
-		t0Hat.Push(p)
-		idx += 1
-	}
-	let aHat = MlDsaExpandAArr(params, dec.rho)
+
+	let aHat = MlDsaExpandAFlatI64(params, rho)
 
 	// mu = SHAKE256(tr || M', 64)
 	var muSp = KeccakSponge.NewShake256()
-	muSp.Absorb(dec.tr)
+	muSp.AbsorbSlice(tr)
 	muSp.Absorb(mPrime)
-	let mu = muSp.Squeeze(64)
+	let mu: Array[U8, 64] = Array.Zero()
+	muSp.SqueezeInto(mu.AsSlice())
 
 	// rho'' = SHAKE256(K || rnd || mu, 64)
 	var rhoSp = KeccakSponge.NewShake256()
-	rhoSp.Absorb(dec.kSeed)
+	rhoSp.AbsorbSlice(kSeed)
 	rhoSp.Absorb(rnd)
-	rhoSp.Absorb(mu)
-	let rhoDoublePrime = rhoSp.Squeeze(64)
+	rhoSp.AbsorbSlice(mu.AsSlice())
+	let rhoDoublePrime: Array[U8, 64] = Array.Zero()
+	rhoSp.SqueezeInto(rhoDoublePrime.AsSlice())
 
 	let zBound = params.gamma1 - params.beta
 	let r0Bound = params.gamma2 - params.beta
+	let w1Stride = 32 * params.w1Bits
+	let w1BytesLen = k * w1Stride
+	let w1Buf: Array[U8, 1024] = Array.Zero()
+	let w1Sl = w1Buf.AsSlice()[0..w1BytesLen]
+	let cTildeBuf: Array[U8, 64] = Array.Zero()
+	let cTildeSl = cTildeBuf.AsSlice()[0..params.lambdaBytes]
+	let cHatMont: Array[I64, 256] = Array.Zero()
+	let tmpPoly: Array[I64, 256] = Array.Zero()
+	let hBytes: Array[U8, 2048] = Array.Zero()
 
-	var kappa: I64 = 0
-	for kappa < 65536 {
-		let y = MlDsaExpandMaskArr(params, rhoDoublePrime, kappa)
-		kappa += params.l
+	var found = false
+	fixed (work) {
+		fixed (aHat) {
+			// SAFETY: `work` and `aHat` are pinned by `fixed`; all offsets stay within `workTotal`, `k*l*256`, and stack arrays.
+			unsafe {
+				let wp = work.AsPtr()
+				let ap = aHat.AsPtr()
+				let s1Base = wp + offS1
+				let s2Base = wp + offS2
+				let t0Base = wp + offT0
+				let yBase = wp + offY
+				let yHatBase = wp + offYHatMont
+				let zBase = wp + offZ
+				let wBase = wp + offW
+				let wmBase = wp + offWMinusCs2
+				let cmP = cHatMont.AsPtr()
+				let tmpP = tmpPoly.AsPtr()
+				let hp = hBytes.AsPtr()
 
-		let yHatMont: List[Array[I64, 256]] = []
-		var yiIdx: I64 = 0
-		for yiIdx < y.Len() {
-			var p = y[yiIdx]
-			MlDsaNttArr(var p)
-			yHatMont.Push(MlDsaToMontArr(p))
-			yiIdx += 1
-		}
+				var kappa: I64 = 0
+				for kappa < 65536 {
+					MlDsaExpandMaskIntoPtr(params, rhoDoublePrime.AsSlice(), kappa, yBase)
+					kappa += l
 
-		let w: List[Array[I64, 256]] = []
-		let w1: List[Array[I64, 256]] = []
-		var i: I64 = 0
-		for i < params.k {
-			var acc: Array[I64, 256] = Array.Zero()
-			var j: I64 = 0
-			for j < params.l {
-				MlDsaMulAccumMontArr(var acc, aHat[i][j], yHatMont[j])
-				j += 1
-			}
-			MlDsaInvNttArr(var acc)
-			var w1i: Array[I64, 256] = Array.Zero()
-			var cIdx: I64 = 0
-			for cIdx < 256 {
-				w1i[cIdx] = MlDsaHighBits(params.gamma2, acc[cIdx])
-				cIdx += 1
-			}
-			w.Push(acc)
-			w1.Push(w1i)
-			i += 1
-		}
+					var yiIdx: I64 = 0
+					for yiIdx < l {
+						let yi = yBase + (yiIdx << 8)
+						let yhi = yHatBase + (yiIdx << 8)
+						var c: I64 = 0
+						for c < 256 {
+							yhi[c] = yi[c]
+							c += 1
+						}
+						MlDsaNttPtr(yhi)
+						MlDsaToMontPtr(yhi, yhi)
+						yiIdx += 1
+					}
 
-		// cTilde = SHAKE256(mu || w1Encode(w1), lambda / 4)
-		var cSp = KeccakSponge.NewShake256()
-		cSp.Absorb(mu)
-		cSp.Absorb(MlDsaW1EncodeArr(params, w1))
-		let cTilde = cSp.Squeeze(params.lambdaBytes)
+					var i: I64 = 0
+					for i < k {
+						let wi = wBase + (i << 8)
+						var c: I64 = 0
+						for c < 256 {
+							wi[c] = 0
+							c += 1
+						}
+						let rowBase = ap + ((i * l) << 8)
+						var j: I64 = 0
+						for j < l {
+							MlDsaMulAccumMontPtr(wi, rowBase + (j << 8), yHatBase + (j << 8))
+							j += 1
+						}
+						MlDsaInvNttPtr(wi)
+						c = 0
+						for c < 256 {
+							tmpP[c] = MlDsaHighBits(params.gamma2, wi[c])
+							c += 1
+						}
+						MlDsaPackBitsPtr(params.w1Bits, tmpP, w1Sl, i * w1Stride)
+						i += 1
+					}
 
-		var cHat = MlDsaSampleInBallArr(params.tau, cTilde)
-		MlDsaNttArr(var cHat)
-		let cHatMont = MlDsaToMontArr(cHat)
+					// cTilde = SHAKE256(mu || w1Encode(w1), lambda / 4)
+					var cSp = KeccakSponge.NewShake256()
+					cSp.AbsorbSlice(mu.AsSlice())
+					cSp.AbsorbSlice(w1Sl)
+					cSp.SqueezeInto(cTildeSl)
 
-		// z = y + InvNTT(cHat * s1Hat)
-		let z: List[Array[I64, 256]] = []
-		var zOk = true
-		i = 0
-		for i < params.l {
-			var cs1 = MlDsaPolyPointwiseMontArr(s1Hat[i], cHatMont)
-			MlDsaInvNttArr(var cs1)
-			let zi = MlDsaPolyAddArr(y[i], cs1)
-			if MlDsaPolyInfNormArr(zi) >= zBound {
-				zOk = false
-				break
-			}
-			z.Push(zi)
-			i += 1
-		}
-		if !zOk {
-			continue
-		}
+					var cIdx: I64 = 0
+					for cIdx < 256 {
+						cmP[cIdx] = 0
+						cIdx += 1
+					}
+					MlDsaSampleInBallIntoPtr(params.tau, cTildeSl, cmP)
+					MlDsaNttPtr(cmP)
+					MlDsaToMontPtr(cmP, cmP)
 
-		// r0 = LowBits(w - cs2), check ||r0||_inf < gamma2 - beta
-		let wMinusCs2: List[Array[I64, 256]] = []
-		var r0Ok = true
-		i = 0
-		for i < params.k {
-			var cs2 = MlDsaPolyPointwiseMontArr(s2Hat[i], cHatMont)
-			MlDsaInvNttArr(var cs2)
-			let diff = MlDsaPolySubArr(w[i], cs2)
-			var j: I64 = 0
-			for j < 256 {
-				if MlDsaAbs(MlDsaLowBits(params.gamma2, diff[j])) >= r0Bound {
-					r0Ok = false
+					// z = y + InvNTT(cHat * s1Hat)
+					var zOk = true
+					i = 0
+					for i < l {
+						MlDsaPointwiseMontPtr(tmpP, s1Base + (i << 8), cmP)
+						MlDsaInvNttPtr(tmpP)
+						let yi = yBase + (i << 8)
+						let zi = zBase + (i << 8)
+						var maxZ: I64 = 0
+						var c: I64 = 0
+						for c < 256 {
+							let v = MlDsaAddMod(yi[c], tmpP[c])
+							zi[c] = v
+							let av = MlDsaAbs(MlDsaCentered(v))
+							if av > maxZ {
+								maxZ = av
+							}
+							c += 1
+						}
+						if maxZ >= zBound {
+							zOk = false
+							break
+						}
+						i += 1
+					}
+					if !zOk {
+						continue
+					}
+
+					// r0 = LowBits(w - cs2), check ||r0||_inf < gamma2 - beta
+					var r0Ok = true
+					i = 0
+					for i < k {
+						MlDsaPointwiseMontPtr(tmpP, s2Base + (i << 8), cmP)
+						MlDsaInvNttPtr(tmpP)
+						let wi = wBase + (i << 8)
+						let wmi = wmBase + (i << 8)
+						var j: I64 = 0
+						for j < 256 {
+							let d = MlDsaSubMod(wi[j], tmpP[j])
+							wmi[j] = d
+							if MlDsaAbs(MlDsaLowBits(params.gamma2, d)) >= r0Bound {
+								r0Ok = false
+								break
+							}
+							j += 1
+						}
+						if !r0Ok {
+							break
+						}
+						i += 1
+					}
+					if !r0Ok {
+						continue
+					}
+
+					// ct0 = InvNTT(cHat * t0Hat); check ||ct0||_inf < gamma2 and weight(h) <= omega
+					var hintWeight: I64 = 0
+					var hintOk = true
+					i = 0
+					for i < k {
+						MlDsaPointwiseMontPtr(tmpP, t0Base + (i << 8), cmP)
+						MlDsaInvNttPtr(tmpP)
+						if MlDsaPolyInfNormPtr(tmpP) >= params.gamma2 {
+							hintOk = false
+							break
+						}
+						let wmi = wmBase + (i << 8)
+						let hi = hp + (i << 8)
+						var j: I64 = 0
+						for j < 256 {
+							let ct0j = tmpP[j]
+							let negCt0j = if ct0j == 0 { 0 } else { MLDSA_Q - ct0j }
+							let rPlusCt0j = MlDsaAddMod(wmi[j], ct0j)
+							let hb = MlDsaMakeHint(params.gamma2, negCt0j, rPlusCt0j)
+							hintWeight += hb
+							hi[j] = hb as U8
+							j += 1
+						}
+						if hintWeight > params.omega {
+							hintOk = false
+							break
+						}
+						i += 1
+					}
+					if !hintOk {
+						continue
+					}
+					found = true
 					break
 				}
-				j += 1
 			}
-			if !r0Ok {
-				break
-			}
-			wMinusCs2.Push(diff)
-			i += 1
 		}
-		if !r0Ok {
-			continue
-		}
-
-		// ct0 = InvNTT(cHat * t0Hat); check ||ct0||_inf < gamma2 and weight(h) <= omega
-		let h: List[Array[I64, 256]] = []
-		var hintWeight: I64 = 0
-		var hintOk = true
-		i = 0
-		for i < params.k {
-			var ct0 = MlDsaPolyPointwiseMontArr(t0Hat[i], cHatMont)
-			MlDsaInvNttArr(var ct0)
-			if MlDsaPolyInfNormArr(ct0) >= params.gamma2 {
-				hintOk = false
-				break
-			}
-			let wm = wMinusCs2[i]
-			var hi: Array[I64, 256] = Array.Zero()
-			var j: I64 = 0
-			for j < 256 {
-				let ct0j = ct0[j]
-				let negCt0j = if ct0j == 0 { 0 } else { MLDSA_Q - ct0j }
-				let rPlusCt0j = MlDsaAddMod(wm[j], ct0j)
-				let hb = MlDsaMakeHint(params.gamma2, negCt0j, rPlusCt0j)
-				hintWeight += hb
-				hi[j] = hb
-				j += 1
-			}
-			if hintWeight > params.omega {
-				hintOk = false
-				break
-			}
-			h.Push(hi)
-			i += 1
-		}
-		if !hintOk {
-			continue
-		}
-
-		return .Ok(MlDsaSigEncodeArr(params, cTilde, z, h))
 	}
-	.Err(PqcError.New(.LimitExceeded, "mldsa: signing exceeded maximum rejection iterations"))
+
+	if !found {
+		return .Err(PqcError.New(.LimitExceeded, "mldsa: signing exceeded maximum rejection iterations"))
+	}
+
+	let sig = ZeroBytes(params.sigSize)
+	let sigSl = sig.AsSlice()
+	var i: I64 = 0
+	for i < params.lambdaBytes {
+		sigSl[i] = cTildeSl[i]
+		i += 1
+	}
+	var off = params.lambdaBytes
+	let zStride = 32 * params.gamma1Bits
+	fixed (work) {
+		// SAFETY: `work` is pinned by `fixed`; `zBase` has `l * 256` entries; `tmpPoly` and `hBytes` are fixed stack arrays.
+		unsafe {
+			let zBase = work.AsPtr() + offZ
+			let tmpP = tmpPoly.AsPtr()
+			i = 0
+			for i < l {
+				let zi = zBase + (i << 8)
+				var c: I64 = 0
+				for c < 256 {
+					tmpP[c] = MlDsaCentered(zi[c])
+					c += 1
+				}
+				MlDsaBitPackPtr(tmpP, params.gamma1, params.gamma1Bits, sigSl, off)
+				off += zStride
+				i += 1
+			}
+			MlDsaHintBitPackU8Ptr(params, hBytes.AsPtr(), sigSl, off)
+		}
+	}
+	.Ok(sig)
 }
 
 /// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
+/// Zero heap allocations: streams `A_hat` and `t1` row-by-row directly on the stack.
 pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8], sig: List[U8]) -> Bool {
 	if pk.Len() != params.pkSize || sig.Len() != params.sigSize {
 		return false
 	}
-	let rho = SliceBytes(pk, 0, 32)
-	let t1: List[Array[I64, 256]] = []
-	var i: I64 = 0
-	for i < params.k {
-		t1.Push(MlDsaUnpackBitsArr(10, pk, 32 + 320 * i))
-		i += 1
+	let pkSl = pk.AsSlice()
+	let sigSl = sig.AsSlice()
+	let rho = pkSl[0..32]
+	let cTildeSl = sigSl[0..params.lambdaBytes]
+
+	let l = params.l
+	let k = params.k
+	let zPolyBytes = 32 * params.gamma1Bits
+	let zBound = params.gamma1 - params.beta
+
+	// All FIPS 204 parameter sets have l <= 7, k <= 8.
+	let zHatMont: Array[I64, 1792] = Array.Zero()
+	let hBytes: Array[U8, 2048] = Array.Zero()
+	let cHatMont: Array[I64, 256] = Array.Zero()
+	let accBuf: Array[I64, 256] = Array.Zero()
+	let aijBuf: Array[I64, 256] = Array.Zero()
+	let t1Buf: Array[I64, 256] = Array.Zero()
+
+	let w1Stride = 32 * params.w1Bits
+	let w1BytesLen = k * w1Stride
+	let w1Buf: Array[U8, 1024] = Array.Zero()
+	let w1Sl = w1Buf.AsSlice()[0..w1BytesLen]
+
+	// SAFETY: `l <= 7`, `k <= 8`; all working buffers are fixed stack arrays; slice lengths validated above.
+	unsafe {
+		let zp = zHatMont.AsPtr()
+		let hp = hBytes.AsPtr()
+		let cmP = cHatMont.AsPtr()
+		let accp = accBuf.AsPtr()
+		let aijp = aijBuf.AsPtr()
+		let t1p = t1Buf.AsPtr()
+
+		var sigOff = params.lambdaBytes
+		var zi: I64 = 0
+		for zi < l {
+			let p = zp + (zi << 8)
+			MlDsaBitUnpackModQIntoPtr(sigSl, sigOff, params.gamma1, params.gamma1Bits, p)
+			if MlDsaPolyInfNormPtr(p) >= zBound {
+				return false
+			}
+			MlDsaNttPtr(p)
+			MlDsaToMontPtr(p, p)
+			sigOff += zPolyBytes
+			zi += 1
+		}
+		if !MlDsaHintBitUnpackIntoU8Ptr(params, sigSl, sigOff, hp) {
+			return false
+		}
+
+		MlDsaSampleInBallIntoPtr(params.tau, cTildeSl, cmP)
+		MlDsaNttPtr(cmP)
+		MlDsaToMontPtr(cmP, cmP)
+
+		var i: I64 = 0
+		for i < k {
+			var c: I64 = 0
+			for c < 256 {
+				accp[c] = 0
+				c += 1
+			}
+			var j: I64 = 0
+			for j < l {
+				MlDsaRejNttPolyIntoPtr(rho, j as U8, i as U8, aijp)
+				MlDsaMulAccumMontPtr(accp, aijp, zp + (j << 8))
+				j += 1
+			}
+			MlDsaUnpackBitsIntoPtr(10, pkSl, 32 + 320 * i, t1p)
+			c = 0
+			for c < 256 {
+				t1p[c] = t1p[c] << 13
+				c += 1
+			}
+			MlDsaNttPtr(t1p)
+			MlDsaPointwiseMontPtr(t1p, t1p, cmP)
+			c = 0
+			for c < 256 {
+				accp[c] = MlDsaSubMod(accp[c], t1p[c])
+				c += 1
+			}
+			MlDsaInvNttPtr(accp)
+			let hi = hp + (i << 8)
+			c = 0
+			for c < 256 {
+				t1p[c] = MlDsaUseHint(params.gamma2, hi[c] as I64, accp[c])
+				c += 1
+			}
+			MlDsaPackBitsPtr(params.w1Bits, t1p, w1Sl, i * w1Stride)
+			i += 1
+		}
 	}
 
-	let decSig = match MlDsaSigDecodeArr(params, sig) {
-		.Ok(v) => v
-		.Err(_) => return false
-	}
-
-	if MlDsaVecInfNormArr(decSig.z) >= params.gamma1 - params.beta {
-		return false
-	}
-
-	let aHat = MlDsaExpandAArr(params, rho)
-	let tr = Shake256(pk, 64)
+	var trSp = KeccakSponge.NewShake256()
+	trSp.AbsorbSlice(pkSl)
+	let tr: Array[U8, 64] = Array.Zero()
+	trSp.SqueezeInto(tr.AsSlice())
 
 	var muSp = KeccakSponge.NewShake256()
-	muSp.Absorb(tr)
+	muSp.AbsorbSlice(tr.AsSlice())
 	muSp.Absorb(mPrime)
-	let mu = muSp.Squeeze(64)
-
-	var cHat = MlDsaSampleInBallArr(params.tau, decSig.cTilde)
-	MlDsaNttArr(var cHat)
-	let cHatMont = MlDsaToMontArr(cHat)
-
-	let zHatMont: List[Array[I64, 256]] = []
-	var zi: I64 = 0
-	for zi < decSig.z.Len() {
-		var p = decSig.z[zi]
-		MlDsaNttArr(var p)
-		zHatMont.Push(MlDsaToMontArr(p))
-		zi += 1
-	}
-
-	let w1Prime: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		var acc: Array[I64, 256] = Array.Zero()
-		var j: I64 = 0
-		for j < params.l {
-			MlDsaMulAccumMontArr(var acc, aHat[i][j], zHatMont[j])
-			j += 1
-		}
-		let t1i = t1[i]
-		var t1Shifted: Array[I64, 256] = Array.Zero()
-		var cIdx: I64 = 0
-		for cIdx < 256 {
-			t1Shifted[cIdx] = t1i[cIdx] << 13
-			cIdx += 1
-		}
-		MlDsaNttArr(var t1Shifted)
-		let ct1 = MlDsaPolyPointwiseMontArr(t1Shifted, cHatMont)
-		var wApprox = MlDsaPolySubArr(acc, ct1)
-		MlDsaInvNttArr(var wApprox)
-		let hi = decSig.h[i]
-		var w1i: Array[I64, 256] = Array.Zero()
-		var idx: I64 = 0
-		for idx < 256 {
-			w1i[idx] = MlDsaUseHint(params.gamma2, hi[idx], wApprox[idx])
-			idx += 1
-		}
-		w1Prime.Push(w1i)
-		i += 1
-	}
+	let mu: Array[U8, 64] = Array.Zero()
+	muSp.SqueezeInto(mu.AsSlice())
 
 	var cSp = KeccakSponge.NewShake256()
-	cSp.Absorb(mu)
-	cSp.Absorb(MlDsaW1EncodeArr(params, w1Prime))
-	let cTildePrime = cSp.Squeeze(params.lambdaBytes)
-	EqualBytes(decSig.cTilde, cTildePrime)
+	cSp.AbsorbSlice(mu.AsSlice())
+	cSp.AbsorbSlice(w1Sl)
+	let cTildePrime: Array[U8, 64] = Array.Zero()
+	cSp.SqueezeInto(cTildePrime.AsSlice()[0..params.lambdaBytes])
+
+	var diff: U8 = 0u8
+	var kIdx: I64 = 0
+	for kIdx < params.lambdaBytes {
+		diff |= cTildeSl[kIdx] ^ cTildePrime[kIdx]
+		kIdx += 1
+	}
+	diff == 0u8
 }
 
 /// FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
@@ -478,12 +684,7 @@ pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8
 /// FIPS 204 Section 5.2: Deterministic ML-DSA.Sign(sk, M, ctx) with `rnd = 0^32`.
 pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	let mPrime = try MlDsaBuildMPrime(msg, ctx)
-	let zeroRnd: List[U8] = []
-	var i: I64 = 0
-	for i < 32 {
-		zeroRnd.Push(0 as U8)
-		i += 1
-	}
+	let zeroRnd = ZeroBytes(32)
 	MlDsaSignInternal(params, sk, mPrime, zeroRnd)
 }
 

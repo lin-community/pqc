@@ -34,7 +34,6 @@ def MlKemParams {
 	}
 
 	/// ML-KEM-768 (NIST security category 3): ek=1184, dk=2400, ct=1088, ss=32.
-
 	pub fun MlKem768() -> MlKemParams {
 		MlKemParams{
 			name: "ML-KEM-768"
@@ -51,7 +50,6 @@ def MlKemParams {
 	}
 
 	/// ML-KEM-1024 (NIST security category 5): ek=1568, dk=3168, ct=1568, ss=32.
-
 	pub fun MlKem1024() -> MlKemParams {
 		MlKemParams{
 			name: "ML-KEM-1024"
@@ -80,319 +78,685 @@ pub struct MlKemEncapsResult {
 	pub ciphertext: List[U8]
 }
 
-/// FIPS 203 Section 4.2.1: Exact integer Compress_d(x) without floating point.
+/// FIPS 203 Section 4.2.1: Division-free constant-time Compress_d(x) for d in {1, 4, 5, 10, 11}.
+@Inline
+@NoGC
 fun MlKemCompress(d: I64, x: I64) -> I64 {
-	// round(2^d * x / q) mod 2^d = floor((2^d * x + 1664) / 3329) & ((1 << d) - 1)
-	((x << d) + 1664) / 3329 & (1 << d) - 1
+	// Exhaustively verified for all x in 0..3328 and d in {1, 4, 5, 10, 11}:
+	// floor(((x << d) + 1664) / 3329) == (((x << d) + 1664) * 20642679) >> 36.
+	((((x << d) + 1664) * 20642679) >> 36) & (1 << d) - 1
 }
 
 /// FIPS 203 Section 4.2.1: Exact integer Decompress_d(y) without floating point.
+@Inline
+@NoGC
 fun MlKemDecompress(d: I64, y: I64) -> I64 {
-	// round(q * y / 2^d) = floor((3329 * y + 2^(d-1)) / 2^d)
 	(3329 * y + (1 << (d - 1))) >> d
 }
 
-/// FIPS 203 Algorithm 5: ByteEncode_d (little-endian bit packing of 256 d-bit integers).
-fun MlKemByteEncodeArr(d: I64, f: Array[I64, 256]) -> List[U8] {
-	let outLen = 32 * d
-	let out: List[U8] = []
-	var k: I64 = 0
-	for k < outLen {
-		out.Push(0 as U8)
-		k += 1
+/// FIPS 203 Algorithm 5: Fast byte-packed ByteEncode_d from raw pointer `fp` into `dst[dstOff..dstOff + 32*d]`.
+@NoGC
+unsafe fun MlKemByteEncodePtr(d: I64, fp: *I64, dst: Slice[U8], dstOff: I64) {
+	let need = 32 * d
+	if dstOff < 0 || dst.Len() - dstOff < need {
+		return
 	}
-	var bitPos: I64 = 0
-	var i: I64 = 0
-	for i < 256 {
-		var val = f[i]
-		var j: I64 = 0
-		for j < d {
-			let bit = val & 1
-			val = val >> 1
-			if bit != 0 {
-				let byteIdx = bitPos >> 3
-				let bitOff = bitPos & 7
-				out.Set(byteIdx, out[byteIdx] | ((1 << bitOff) as U8))
+	fixed (dst) {
+		// SAFETY: `dst` is pinned by `fixed`; subtraction guard `dst.Len() - dstOff >= 32 * d` guarantees valid writes;
+		// caller guarantees `fp` points to 256 `I64` coefficients.
+		unsafe {
+			let op = dst.AsPtr() + dstOff
+			if d == 12 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 256 {
+					let a = fp[i]
+					let b = fp[i + 1]
+					op[o] = (a & 0xFF) as U8
+					op[o + 1] = (((a >> 8) & 0x0F) | ((b & 0x0F) << 4)) as U8
+					op[o + 2] = ((b >> 4) & 0xFF) as U8
+					i += 2
+					o += 3
+				}
+			} else if d == 10 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 256 {
+					let t0 = fp[i]
+					let t1 = fp[i + 1]
+					let t2 = fp[i + 2]
+					let t3 = fp[i + 3]
+					op[o] = (t0 & 0xFF) as U8
+					op[o + 1] = (((t0 >> 8) & 0x03) | ((t1 & 0x3F) << 2)) as U8
+					op[o + 2] = (((t1 >> 6) & 0x0F) | ((t2 & 0x0F) << 4)) as U8
+					op[o + 3] = (((t2 >> 4) & 0x3F) | ((t3 & 0x03) << 6)) as U8
+					op[o + 4] = ((t3 >> 2) & 0xFF) as U8
+					i += 4
+					o += 5
+				}
+			} else if d == 11 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 256 {
+					let t0 = fp[i]
+					let t1 = fp[i + 1]
+					let t2 = fp[i + 2]
+					let t3 = fp[i + 3]
+					let t4 = fp[i + 4]
+					let t5 = fp[i + 5]
+					let t6 = fp[i + 6]
+					let t7 = fp[i + 7]
+					op[o] = (t0 & 0xFF) as U8
+					op[o + 1] = (((t0 >> 8) & 0x07) | ((t1 & 0x1F) << 3)) as U8
+					op[o + 2] = (((t1 >> 5) & 0x3F) | ((t2 & 0x03) << 6)) as U8
+					op[o + 3] = ((t2 >> 2) & 0xFF) as U8
+					op[o + 4] = (((t2 >> 10) & 0x01) | ((t3 & 0x7F) << 1)) as U8
+					op[o + 5] = (((t3 >> 7) & 0x0F) | ((t4 & 0x0F) << 4)) as U8
+					op[o + 6] = (((t4 >> 4) & 0x7F) | ((t5 & 0x01) << 7)) as U8
+					op[o + 7] = ((t5 >> 1) & 0xFF) as U8
+					op[o + 8] = (((t5 >> 9) & 0x03) | ((t6 & 0x3F) << 2)) as U8
+					op[o + 9] = (((t6 >> 6) & 0x1F) | ((t7 & 0x07) << 5)) as U8
+					op[o + 10] = ((t7 >> 3) & 0xFF) as U8
+					i += 8
+					o += 11
+				}
+			} else if d == 4 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 256 {
+					op[o] = ((fp[i] & 0x0F) | ((fp[i + 1] & 0x0F) << 4)) as U8
+					i += 2
+					o += 1
+				}
+			} else if d == 5 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 256 {
+					let t0 = fp[i]
+					let t1 = fp[i + 1]
+					let t2 = fp[i + 2]
+					let t3 = fp[i + 3]
+					let t4 = fp[i + 4]
+					let t5 = fp[i + 5]
+					let t6 = fp[i + 6]
+					let t7 = fp[i + 7]
+					op[o] = ((t0 & 0x1F) | ((t1 & 0x07) << 5)) as U8
+					op[o + 1] = (((t1 >> 3) & 0x03) | ((t2 & 0x1F) << 2) | ((t3 & 0x01) << 7)) as U8
+					op[o + 2] = (((t3 >> 1) & 0x0F) | ((t4 & 0x0F) << 4)) as U8
+					op[o + 3] = (((t4 >> 4) & 0x01) | ((t5 & 0x1F) << 1) | ((t6 & 0x03) << 6)) as U8
+					op[o + 4] = (((t6 >> 2) & 0x07) | ((t7 & 0x1F) << 3)) as U8
+					i += 8
+					o += 5
+				}
+			} else if d == 1 {
+				var o: I64 = 0
+				for o < 32 {
+					let b = o << 3
+					op[o] = ((fp[b] & 1) | ((fp[b + 1] & 1) << 1) | ((fp[b + 2] & 1) << 2) |
+						((fp[b + 3] & 1) << 3) | ((fp[b + 4] & 1) << 4) | ((fp[b + 5] & 1) << 5) |
+						((fp[b + 6] & 1) << 6) | ((fp[b + 7] & 1) << 7)) as U8
+					o += 1
+				}
+			} else {
+				var bitPos: I64 = 0
+				var i: I64 = 0
+				for i < 256 {
+					var val = fp[i]
+					var j: I64 = 0
+					for j < d {
+						if (val & 1) != 0 {
+							let byteIdx = bitPos >> 3
+							let bitOff = bitPos & 7
+							op[byteIdx] = op[byteIdx] | ((1 << bitOff) as U8)
+						}
+						val = val >> 1
+						bitPos += 1
+						j += 1
+					}
+					i += 1
+				}
 			}
-			bitPos += 1
-			j += 1
 		}
-		i += 1
+	}
+}
+
+/// FIPS 203 Algorithm 5: Fast byte-packed ByteEncode_d directly into `dst[dstOff..dstOff + 32*d]`.
+@NoGC
+fun MlKemByteEncodeInto(d: I64, f: Array[I64, 256], dst: Slice[U8], dstOff: I64) {
+	// SAFETY: `f` is a 256-element stack array.
+	unsafe {
+		MlKemByteEncodePtr(d, f.AsPtr(), dst, dstOff)
+	}
+}
+
+/// FIPS 203 Algorithm 5: ByteEncode_d returning a freshly allocated `List[U8]`.
+fun MlKemByteEncodeArr(d: I64, f: Array[I64, 256]) -> List[U8] {
+	let out = ZeroBytes(32 * d)
+	MlKemByteEncodeInto(d, f, out.AsSlice(), 0)
+	out
+}
+
+/// FIPS 203 Algorithm 6: Fast byte-packed ByteDecode_d directly into raw pointer `op` (256 entries).
+@NoGC
+unsafe fun MlKemByteDecodeIntoPtr(d: I64, data: Slice[U8], off: I64, op: *I64) {
+	let need = 32 * d
+	if off < 0 || data.Len() - off < need {
+		return
+	}
+	fixed (data) {
+		// SAFETY: `data` is pinned by `fixed`; subtraction guard `data.Len() - off >= 32 * d` guarantees valid reads;
+		// caller guarantees `op` points to 256 writable `I64` entries.
+		unsafe {
+			let dp = data.AsPtr() + off
+			if d == 12 {
+				var i: I64 = 0
+				var k: I64 = 0
+				for i < 256 {
+					let b0 = dp[k] as I64
+					let b1 = dp[k + 1] as I64
+					let b2 = dp[k + 2] as I64
+					op[i] = MlKemBarrettReduce(b0 | ((b1 & 0x0F) << 8))
+					op[i + 1] = MlKemBarrettReduce((b1 >> 4) | (b2 << 4))
+					i += 2
+					k += 3
+				}
+			} else if d == 10 {
+				var i: I64 = 0
+				var k: I64 = 0
+				for i < 256 {
+					let b0 = dp[k] as I64
+					let b1 = dp[k + 1] as I64
+					let b2 = dp[k + 2] as I64
+					let b3 = dp[k + 3] as I64
+					let b4 = dp[k + 4] as I64
+					op[i] = b0 | ((b1 & 0x03) << 8)
+					op[i + 1] = (b1 >> 2) | ((b2 & 0x0F) << 6)
+					op[i + 2] = (b2 >> 4) | ((b3 & 0x3F) << 4)
+					op[i + 3] = (b3 >> 6) | (b4 << 2)
+					i += 4
+					k += 5
+				}
+			} else if d == 11 {
+				var i: I64 = 0
+				var k: I64 = 0
+				for i < 256 {
+					let b0 = dp[k] as I64
+					let b1 = dp[k + 1] as I64
+					let b2 = dp[k + 2] as I64
+					let b3 = dp[k + 3] as I64
+					let b4 = dp[k + 4] as I64
+					let b5 = dp[k + 5] as I64
+					let b6 = dp[k + 6] as I64
+					let b7 = dp[k + 7] as I64
+					let b8 = dp[k + 8] as I64
+					let b9 = dp[k + 9] as I64
+					let b10 = dp[k + 10] as I64
+					op[i] = b0 | ((b1 & 0x07) << 8)
+					op[i + 1] = (b1 >> 3) | ((b2 & 0x3F) << 5)
+					op[i + 2] = (b2 >> 6) | (b3 << 2) | ((b4 & 0x01) << 10)
+					op[i + 3] = (b4 >> 1) | ((b5 & 0x0F) << 7)
+					op[i + 4] = (b5 >> 4) | ((b6 & 0x7F) << 4)
+					op[i + 5] = (b6 >> 7) | (b7 << 1) | ((b8 & 0x03) << 9)
+					op[i + 6] = (b8 >> 2) | ((b9 & 0x1F) << 6)
+					op[i + 7] = (b9 >> 5) | (b10 << 3)
+					i += 8
+					k += 11
+				}
+			} else if d == 4 {
+				var i: I64 = 0
+				var k: I64 = 0
+				for i < 256 {
+					let b = dp[k] as I64
+					op[i] = b & 0x0F
+					op[i + 1] = b >> 4
+					i += 2
+					k += 1
+				}
+			} else if d == 5 {
+				var i: I64 = 0
+				var k: I64 = 0
+				for i < 256 {
+					let b0 = dp[k] as I64
+					let b1 = dp[k + 1] as I64
+					let b2 = dp[k + 2] as I64
+					let b3 = dp[k + 3] as I64
+					let b4 = dp[k + 4] as I64
+					op[i] = b0 & 0x1F
+					op[i + 1] = (b0 >> 5) | ((b1 & 0x03) << 3)
+					op[i + 2] = (b1 >> 2) & 0x1F
+					op[i + 3] = (b1 >> 7) | ((b2 & 0x0F) << 1)
+					op[i + 4] = (b2 >> 4) | ((b3 & 0x01) << 4)
+					op[i + 5] = (b3 >> 1) & 0x1F
+					op[i + 6] = (b3 >> 6) | ((b4 & 0x07) << 2)
+					op[i + 7] = b4 >> 3
+					i += 8
+					k += 5
+				}
+			} else if d == 1 {
+				var k: I64 = 0
+				for k < 32 {
+					let b = dp[k] as I64
+					let base = k << 3
+					op[base] = b & 1
+					op[base + 1] = (b >> 1) & 1
+					op[base + 2] = (b >> 2) & 1
+					op[base + 3] = (b >> 3) & 1
+					op[base + 4] = (b >> 4) & 1
+					op[base + 5] = (b >> 5) & 1
+					op[base + 6] = (b >> 6) & 1
+					op[base + 7] = (b >> 7) & 1
+					k += 1
+				}
+			} else {
+				var bitPos: I64 = 0
+				var i: I64 = 0
+				for i < 256 {
+					var val: I64 = 0
+					var j: I64 = 0
+					for j < d {
+						let byteIdx = bitPos >> 3
+						let bitOff = bitPos & 7
+						let bit = ((dp[byteIdx] as I64) >> bitOff) & 1
+						val = val | (bit << j)
+						bitPos += 1
+						j += 1
+					}
+					op[i] = val
+					i += 1
+				}
+			}
+		}
+	}
+}
+
+/// FIPS 203 Algorithm 6: Fast byte-packed ByteDecode_d unpacking `32*d` bytes at `off`.
+@NoGC
+fun MlKemByteDecodeSliceArr(d: I64, data: Slice[U8], off: I64) -> Array[I64, 256] {
+	let out: Array[I64, 256] = Array.Zero()
+	// SAFETY: `out` is a 256-element stack array.
+	unsafe {
+		MlKemByteDecodeIntoPtr(d, data, off, out.AsPtr())
 	}
 	out
 }
 
 /// FIPS 203 Algorithm 6: ByteDecode_d (unpacks 32*d bytes starting at `off` into 256 integers).
 fun MlKemByteDecodeArr(d: I64, data: List[U8], off: I64) -> Array[I64, 256] {
-	var out: Array[I64, 256] = Array.Zero()
-	var bitPos: I64 = 0
-	var i: I64 = 0
-	for i < 256 {
-		var val: I64 = 0
-		var j: I64 = 0
-		for j < d {
-			let byteIdx = off + (bitPos >> 3)
-			let bitOff = bitPos & 7
-			let bit = ((data[byteIdx] as I64) >> bitOff) & 1
-			val = val | (bit << j)
-			bitPos += 1
-			j += 1
-		}
-		if d == 12 {
-			val = MlKemBarrettReduce(val)
-		}
-		out[i] = val
-		i += 1
-	}
-	out
+	MlKemByteDecodeSliceArr(d, data.AsSlice(), off)
 }
 
 /// FIPS 203 Section 7.2: Encapsulation key modulus check (all 12-bit values in `t_hat` must be < 3329).
 fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
 	let totalBytes = 384 * k
-	var off: I64 = 0
-	for off < totalBytes {
-		let b0 = ek[off] as I64
-		let b1 = ek[off + 1] as I64
-		let b2 = ek[off + 2] as I64
-		let c0 = b0 | ((b1 & 0x0F) << 8)
-		let c1 = (b1 >> 4) | (b2 << 4)
-		if c0 >= 3329 || c1 >= 3329 {
-			return false
+	if ek.Len() < totalBytes {
+		return false
+	}
+	fixed (ek) {
+		// SAFETY: `ek` is pinned by `fixed` and `ek.Len() >= totalBytes` (multiple of 3).
+		unsafe {
+			let ep = ek.AsPtr()
+			var off: I64 = 0
+			for totalBytes - off >= 3 {
+				let b0 = ep[off] as I64
+				let b1 = ep[off + 1] as I64
+				let b2 = ep[off + 2] as I64
+				let c0 = b0 | ((b1 & 0x0F) << 8)
+				let c1 = (b1 >> 4) | (b2 << 4)
+				if c0 >= 3329 || c1 >= 3329 {
+					return false
+				}
+				off += 3
+			}
 		}
-		off += 3
 	}
 	true
 }
 
-/// FIPS 203 Algorithm 7: SampleNTT(rho || b1 || b2) via incremental SHAKE128.
-fun MlKemSampleNttArr(rho: List[U8], b1: U8, b2: U8) -> Array[I64, 256] {
+/// FIPS 203 Algorithm 7: Block-buffered SampleNTT(rho || b1 || b2) directly into raw pointer `ap` (256 entries).
+@NoGC
+unsafe fun MlKemSampleNttIntoPtr(rho: Slice[U8], b1: U8, b2: U8, ap: *I64) {
 	var sp = KeccakSponge.NewShake128()
-	sp.Absorb(rho)
+	sp.AbsorbSlice(rho)
 	sp.AbsorbByte(b1)
 	sp.AbsorbByte(b2)
 	sp.Finalize()
 
-	var a: Array[I64, 256] = Array.Zero()
+	var buf: Array[U8, 168] = Array.Zero()
 	var n: I64 = 0
-	for n < 256 {
-		let c0 = sp.SqueezeByte() as I64
-		let c1 = sp.SqueezeByte() as I64
-		let c2 = sp.SqueezeByte() as I64
-		let d1 = c0 + ((c1 & 0x0F) << 8)
-		let d2 = (c1 >> 4) + (c2 << 4)
-		if d1 < 3329 {
-			a[n] = d1
-			n += 1
+	// SAFETY: caller guarantees `ap` points to 256 writable `I64`s; `buf` has 168 bytes (56 triplets per block).
+	unsafe {
+		let bp = buf.AsPtr()
+		for n < 256 {
+			sp.SqueezeBlock168(var buf)
+			var pos: I64 = 0
+			for pos < 168 && n < 256 {
+				let c0 = bp[pos] as I64
+				let c1 = bp[pos + 1] as I64
+				let c2 = bp[pos + 2] as I64
+				let d1 = c0 | ((c1 & 0x0F) << 8)
+				let d2 = (c1 >> 4) | (c2 << 4)
+				if d1 < 3329 {
+					ap[n] = d1
+					n += 1
+				}
+				if d2 < 3329 && n < 256 {
+					ap[n] = d2
+					n += 1
+				}
+				pos += 3
+			}
 		}
-		if d2 < 3329 && n < 256 {
-			a[n] = d2
-			n += 1
-		}
+	}
+}
+
+/// FIPS 203 Algorithm 7: Block-buffered SampleNTT(rho || b1 || b2) via SHAKE128 (zero heap allocs).
+@NoGC
+fun MlKemSampleNttSliceArr(rho: Slice[U8], b1: U8, b2: U8) -> Array[I64, 256] {
+	let a: Array[I64, 256] = Array.Zero()
+	// SAFETY: `a` is a 256-element stack array.
+	unsafe {
+		MlKemSampleNttIntoPtr(rho, b1, b2, a.AsPtr())
 	}
 	a
 }
 
-/// FIPS 203 Algorithm 8: SamplePolyCBD_eta.
-fun MlKemSamplePolyCbdArr(eta: I64, b: List[U8]) -> Array[I64, 256] {
-	var f: Array[I64, 256] = Array.Zero()
-	var i: I64 = 0
-	for i < 256 {
-		var x: I64 = 0
-		var y: I64 = 0
-		var j: I64 = 0
-		for j < eta {
-			let bi1 = 2 * i * eta + j
-			x += ((b[bi1 >> 3] as I64) >> (bi1 & 7)) & 1
-			let bi2 = 2 * i * eta + eta + j
-			y += ((b[bi2 >> 3] as I64) >> (bi2 & 7)) & 1
-			j += 1
-		}
-		f[i] = MlKemSubMod(x, y)
-		i += 1
-	}
-	f
+fun MlKemSampleNttArr(rho: List[U8], b1: U8, b2: U8) -> Array[I64, 256] {
+	MlKemSampleNttSliceArr(rho.AsSlice(), b1, b2)
 }
 
-/// FIPS 203 Section 4.1: PRF_eta(sigma, N) = SHAKE256(sigma || N, 64 * eta).
-fun MlKemPrf(eta: I64, sigma: List[U8], n: U8) -> List[U8] {
+/// FIPS 203 Algorithm 8: Fast specialized SamplePolyCBD_eta directly into raw pointer `fp` (256 entries).
+@NoGC
+unsafe fun MlKemSamplePolyCbdIntoPtr(eta: I64, b: Slice[U8], fp: *I64) {
+	let need = 64 * eta
+	if b.Len() < need {
+		return
+	}
+	fixed (b) {
+		// SAFETY: `b` is pinned by `fixed` and `b.Len() >= 64 * eta`; caller guarantees `fp` points to 256 `I64`s.
+		unsafe {
+			let bp = b.AsPtr()
+			if eta == 2 {
+				var i: I64 = 0
+				for i < 128 {
+					let byte = bp[i] as I64
+					let x0 = (byte & 1) + ((byte >> 1) & 1)
+					let y0 = ((byte >> 2) & 1) + ((byte >> 3) & 1)
+					let x1 = ((byte >> 4) & 1) + ((byte >> 5) & 1)
+					let y1 = ((byte >> 6) & 1) + ((byte >> 7) & 1)
+					fp[i << 1] = MlKemSubMod(x0, y0)
+					fp[(i << 1) + 1] = MlKemSubMod(x1, y1)
+					i += 1
+				}
+			} else if eta == 3 {
+				var i: I64 = 0
+				var o: I64 = 0
+				for i < 192 {
+					let t = (bp[i] as I64) | ((bp[i + 1] as I64) << 8) | ((bp[i + 2] as I64) << 16)
+					var d = t & 0x00249249
+					d += (t >> 1) & 0x00249249
+					d += (t >> 2) & 0x00249249
+					fp[o] = MlKemSubMod(d & 7, (d >> 3) & 7)
+					fp[o + 1] = MlKemSubMod((d >> 6) & 7, (d >> 9) & 7)
+					fp[o + 2] = MlKemSubMod((d >> 12) & 7, (d >> 15) & 7)
+					fp[o + 3] = MlKemSubMod((d >> 18) & 7, (d >> 21) & 7)
+					i += 3
+					o += 4
+				}
+			} else {
+				var i: I64 = 0
+				for i < 256 {
+					var x: I64 = 0
+					var y: I64 = 0
+					var j: I64 = 0
+					for j < eta {
+						let bi1 = 2 * i * eta + j
+						x += ((bp[bi1 >> 3] as I64) >> (bi1 & 7)) & 1
+						let bi2 = 2 * i * eta + eta + j
+						y += ((bp[bi2 >> 3] as I64) >> (bi2 & 7)) & 1
+						j += 1
+					}
+					fp[i] = MlKemSubMod(x, y)
+					i += 1
+				}
+			}
+		}
+	}
+}
+
+/// Zero-alloc PRF_eta + SamplePolyCBD_eta directly into raw pointer `fp` (256 entries).
+@NoGC
+unsafe fun MlKemPrfCbdIntoPtr(eta: I64, sigma: Slice[U8], n: U8, fp: *I64) {
 	var sp = KeccakSponge.NewShake256()
-	sp.Absorb(sigma)
+	sp.AbsorbSlice(sigma)
 	sp.AbsorbByte(n)
-	sp.Squeeze(64 * eta)
+	if eta == 2 {
+		let buf: Array[U8, 128] = Array.Zero()
+		sp.SqueezeInto(buf.AsSlice())
+		// SAFETY: caller guarantees `fp` points to 256 writable `I64`s.
+		unsafe {
+			MlKemSamplePolyCbdIntoPtr(2, buf.AsSlice(), fp)
+		}
+		return
+	}
+	let buf: Array[U8, 192] = Array.Zero()
+	sp.SqueezeInto(buf.AsSlice())
+	// SAFETY: caller guarantees `fp` points to 256 writable `I64`s.
+	unsafe {
+		MlKemSamplePolyCbdIntoPtr(3, buf.AsSlice(), fp)
+	}
 }
 
-/// FIPS 203 Algorithm 13: K-PKE.KeyGen(d).
-fun KPkeKeyGen(params: MlKemParams, d: List[U8]) -> MlKemKeyPair {
-	// (rho, sigma) = G(d || k) where G = SHA3-512
+/// FIPS 203 Algorithm 13: K-PKE.KeyGen(d) writing `ek` and `dk_PKE` directly into pre-allocated slices (zero inner heap allocs).
+@NoGC
+fun KPkeKeyGenInto(params: MlKemParams, d: Slice[U8], ekSl: Slice[U8], dkPkeSl: Slice[U8]) {
 	var gSp = KeccakSponge.NewSha3_512()
-	gSp.Absorb(d)
+	gSp.AbsorbSlice(d)
 	gSp.AbsorbByte(params.k as U8)
-	let gOut = gSp.Squeeze(64)
-	let rho = SliceBytes(gOut, 0, 32)
-	let sigma = SliceBytes(gOut, 32, 64)
+	let gOut: Array[U8, 64] = Array.Zero()
+	gSp.SqueezeInto(gOut.AsSlice())
+	let rho = gOut.AsSlice()[0..32]
+	let sigma = gOut.AsSlice()[32..64]
 
-	var nonce: I64 = 0
-	let sHat: List[Array[I64, 256]] = []
-	var i: I64 = 0
-	for i < params.k {
-		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))
-		MlKemNttArr(var p)
-		sHat.Push(p)
-		nonce += 1
-		i += 1
-	}
+	// All FIPS 203 parameter sets have k <= 4, so k*256 <= 1024 coefficients fit cleanly on the stack.
+	let sHat: Array[I64, 1024] = Array.Zero()
+	let eHat: Array[I64, 1024] = Array.Zero()
+	let aij: Array[I64, 256] = Array.Zero()
+	let acc: Array[I64, 256] = Array.Zero()
 
-	let eHat: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, sigma, nonce as U8))
-		MlKemNttArr(var p)
-		eHat.Push(p)
-		nonce += 1
-		i += 1
-	}
+	// SAFETY: `params.k <= 4`, so `i * 256 + 255 < 1024`; all buffers are fixed stack arrays.
+	unsafe {
+		let sp = sHat.AsPtr()
+		let ep = eHat.AsPtr()
+		let aijp = aij.AsPtr()
+		let accp = acc.AsPtr()
 
-	// tHat[i] = sum_j A_hat[i, j] * sHat[j] + eHat[i], where A_hat[i, j] = SampleNTT(rho || j || i)
-	let ekPke: List[U8] = []
-	i = 0
-	for i < params.k {
-		var acc: Array[I64, 256] = Array.Zero()
-		var j: I64 = 0
-		for j < params.k {
-			let aij = MlKemSampleNttArr(rho, j as U8, i as U8)
-			MlKemMulAccumArr(var acc, aij, sHat[j])
-			j += 1
+		var nonce: I64 = 0
+		var i: I64 = 0
+		for i < params.k {
+			let dst = sp + (i << 8)
+			MlKemPrfCbdIntoPtr(params.eta1, sigma, nonce as U8, dst)
+			MlKemNttPtr(dst)
+			nonce += 1
+			i += 1
 		}
-		MlKemPolyAddInPlace(var acc, eHat[i])
-		for b in MlKemByteEncodeArr(12, acc) {
-			ekPke.Push(b)
+		i = 0
+		for i < params.k {
+			let dst = ep + (i << 8)
+			MlKemPrfCbdIntoPtr(params.eta1, sigma, nonce as U8, dst)
+			MlKemNttPtr(dst)
+			nonce += 1
+			i += 1
 		}
-		i += 1
-	}
-	for b in rho {
-		ekPke.Push(b)
-	}
 
-	let dkPke: List[U8] = []
-	i = 0
-	for i < params.k {
-		for b in MlKemByteEncodeArr(12, sHat[i]) {
-			dkPke.Push(b)
+		i = 0
+		for i < params.k {
+			var z: I64 = 0
+			for z < 256 {
+				accp[z] = 0
+				z += 1
+			}
+			var j: I64 = 0
+			for j < params.k {
+				MlKemSampleNttIntoPtr(rho, j as U8, i as U8, aijp)
+				MlKemMulAccumPtr(accp, aijp, sp + (j << 8))
+				j += 1
+			}
+			let ei = ep + (i << 8)
+			z = 0
+			for z < 256 {
+				accp[z] = MlKemAddMod(accp[z], ei[z])
+				z += 1
+			}
+			MlKemByteEncodePtr(12, accp, ekSl, 384 * i)
+			i += 1
 		}
-		i += 1
+		let rhoOff = 384 * params.k
+		i = 0
+		for i < 32 {
+			ekSl[rhoOff + i] = rho[i]
+			i += 1
+		}
+		i = 0
+		for i < params.k {
+			MlKemByteEncodePtr(12, sp + (i << 8), dkPkeSl, 384 * i)
+			i += 1
+		}
 	}
-
-	MlKemKeyPair{ ek: ekPke; dk: dkPke }
 }
 
-/// FIPS 203 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r).
-fun KPkeEncrypt(params: MlKemParams, ekPke: List[U8], m: List[U8], r: List[U8]) -> List[U8] {
-	let tHat: List[Array[I64, 256]] = []
-	var i: I64 = 0
-	for i < params.k {
-		tHat.Push(MlKemByteDecodeArr(12, ekPke, 384 * i))
-		i += 1
-	}
-	let rho = SliceBytes(ekPke, 384 * params.k, 384 * params.k + 32)
+/// FIPS 203 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r) writing directly into `ctSl` (zero heap allocs).
+@NoGC
+fun KPkeEncryptInto(params: MlKemParams, ekPke: Slice[U8], m: Slice[U8], r: Slice[U8], ctSl: Slice[U8]) {
+	let tHat: Array[I64, 1024] = Array.Zero()
+	let yHat: Array[I64, 1024] = Array.Zero()
+	let e1: Array[I64, 1024] = Array.Zero()
+	let e2: Array[I64, 256] = Array.Zero()
+	let aji: Array[I64, 256] = Array.Zero()
+	let acc: Array[I64, 256] = Array.Zero()
+	let mBits: Array[I64, 256] = Array.Zero()
 
-	var nonce: I64 = 0
-	let yHat: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		var p = MlKemSamplePolyCbdArr(params.eta1, MlKemPrf(params.eta1, r, nonce as U8))
-		MlKemNttArr(var p)
-		yHat.Push(p)
-		nonce += 1
-		i += 1
-	}
-
-	let e1: List[Array[I64, 256]] = []
-	i = 0
-	for i < params.k {
-		e1.Push(MlKemSamplePolyCbdArr(params.eta2, MlKemPrf(params.eta2, r, nonce as U8)))
-		nonce += 1
-		i += 1
-	}
-	let e2 = MlKemSamplePolyCbdArr(params.eta2, MlKemPrf(params.eta2, r, nonce as U8))
-
-	// u[i] = InvNTT(sum_j A_hat^T[i, j] * yHat[j]) + e1[i]
-	// Note A_hat^T[i, j] = A_hat[j, i] = SampleNTT(rho || i || j).
-	let ct: List[U8] = []
-	i = 0
-	for i < params.k {
-		var acc: Array[I64, 256] = Array.Zero()
-		var j: I64 = 0
-		for j < params.k {
-			let aji = MlKemSampleNttArr(rho, i as U8, j as U8)
-			MlKemMulAccumArr(var acc, aji, yHat[j])
-			j += 1
-		}
-		MlKemInvNttArr(var acc)
-		let e1i = e1[i]
-		var c: I64 = 0
-		for c < 256 {
-			acc[c] = MlKemCompress(params.du, MlKemAddMod(acc[c], e1i[c]))
-			c += 1
-		}
-		for b in MlKemByteEncodeArr(params.du, acc) {
-			ct.Push(b)
-		}
-		i += 1
-	}
-
-	// mu = Decompress_1(ByteDecode_1(m))
-	let mBits = MlKemByteDecodeArr(1, m, 0)
-
-	// v = InvNTT(tHat^T * yHat) + e2 + mu
-	var vAcc: Array[I64, 256] = Array.Zero()
-	i = 0
-	for i < params.k {
-		MlKemMulAccumArr(var vAcc, tHat[i], yHat[i])
-		i += 1
-	}
-	MlKemInvNttArr(var vAcc)
-	var vc: I64 = 0
-	for vc < 256 {
-		let sum = MlKemAddMod(MlKemAddMod(vAcc[vc], e2[vc]), MlKemDecompress(1, mBits[vc]))
-		vAcc[vc] = MlKemCompress(params.dv, sum)
-		vc += 1
-	}
-	for b in MlKemByteEncodeArr(params.dv, vAcc) {
-		ct.Push(b)
-	}
-	ct
-}
-
-/// FIPS 203 Algorithm 15: K-PKE.Decrypt(dk_PKE, c).
-fun KPkeDecrypt(params: MlKemParams, dkPke: List[U8], ct: List[U8]) -> List[U8] {
+	let rho = ekPke[384 * params.k..384 * params.k + 32]
 	let c1PolyBytes = 32 * params.du
-	var acc: Array[I64, 256] = Array.Zero()
-	var i: I64 = 0
-	for i < params.k {
-		let dec = MlKemByteDecodeArr(params.du, ct, i * c1PolyBytes)
-		var u: Array[I64, 256] = Array.Zero()
-		var c: I64 = 0
-		for c < 256 {
-			u[c] = MlKemDecompress(params.du, dec[c])
-			c += 1
-		}
-		MlKemNttArr(var u)
-		let sHatI = MlKemByteDecodeArr(12, dkPke, 384 * i)
-		MlKemMulAccumArr(var acc, sHatI, u)
-		i += 1
-	}
-	MlKemInvNttArr(var acc)
 
-	let vDec = MlKemByteDecodeArr(params.dv, ct, params.k * c1PolyBytes)
-	var mBits: Array[I64, 256] = Array.Zero()
-	var idx: I64 = 0
-	for idx < 256 {
-		let w = MlKemSubMod(MlKemDecompress(params.dv, vDec[idx]), acc[idx])
-		mBits[idx] = MlKemCompress(1, w)
-		idx += 1
+	// SAFETY: `params.k <= 4`, so `i * 256 + 255 < 1024`; all buffers are fixed stack arrays.
+	unsafe {
+		let tp = tHat.AsPtr()
+		let yp = yHat.AsPtr()
+		let e1p = e1.AsPtr()
+		let e2p = e2.AsPtr()
+		let ajip = aji.AsPtr()
+		let accp = acc.AsPtr()
+		let mbp = mBits.AsPtr()
+
+		var i: I64 = 0
+		for i < params.k {
+			MlKemByteDecodeIntoPtr(12, ekPke, 384 * i, tp + (i << 8))
+			i += 1
+		}
+
+		var nonce: I64 = 0
+		i = 0
+		for i < params.k {
+			let dst = yp + (i << 8)
+			MlKemPrfCbdIntoPtr(params.eta1, r, nonce as U8, dst)
+			MlKemNttPtr(dst)
+			nonce += 1
+			i += 1
+		}
+		i = 0
+		for i < params.k {
+			MlKemPrfCbdIntoPtr(params.eta2, r, nonce as U8, e1p + (i << 8))
+			nonce += 1
+			i += 1
+		}
+		MlKemPrfCbdIntoPtr(params.eta2, r, nonce as U8, e2p)
+
+		i = 0
+		for i < params.k {
+			var z: I64 = 0
+			for z < 256 {
+				accp[z] = 0
+				z += 1
+			}
+			var j: I64 = 0
+			for j < params.k {
+				MlKemSampleNttIntoPtr(rho, i as U8, j as U8, ajip)
+				MlKemMulAccumPtr(accp, ajip, yp + (j << 8))
+				j += 1
+			}
+			MlKemInvNttPtr(accp)
+			let e1i = e1p + (i << 8)
+			var c: I64 = 0
+			for c < 256 {
+				accp[c] = MlKemCompress(params.du, MlKemAddMod(accp[c], e1i[c]))
+				c += 1
+			}
+			MlKemByteEncodePtr(params.du, accp, ctSl, i * c1PolyBytes)
+			i += 1
+		}
+
+		MlKemByteDecodeIntoPtr(1, m, 0, mbp)
+		var z: I64 = 0
+		for z < 256 {
+			accp[z] = 0
+			z += 1
+		}
+		i = 0
+		for i < params.k {
+			MlKemMulAccumPtr(accp, tp + (i << 8), yp + (i << 8))
+			i += 1
+		}
+		MlKemInvNttPtr(accp)
+		var vc: I64 = 0
+		for vc < 256 {
+			let sum = MlKemAddMod(MlKemAddMod(accp[vc], e2p[vc]), MlKemDecompress(1, mbp[vc]))
+			accp[vc] = MlKemCompress(params.dv, sum)
+			vc += 1
+		}
+		MlKemByteEncodePtr(params.dv, accp, ctSl, params.k * c1PolyBytes)
 	}
-	MlKemByteEncodeArr(1, mBits)
+}
+
+/// FIPS 203 Algorithm 15: K-PKE.Decrypt(dk_PKE, c) into stack 32-byte array.
+@NoGC
+fun KPkeDecryptArray(params: MlKemParams, dkPke: Slice[U8], ct: Slice[U8]) -> Array[U8, 32] {
+	let c1PolyBytes = 32 * params.du
+	let acc: Array[I64, 256] = Array.Zero()
+	let u: Array[I64, 256] = Array.Zero()
+	let sHatI: Array[I64, 256] = Array.Zero()
+	let vDec: Array[I64, 256] = Array.Zero()
+	let out: Array[U8, 32] = Array.Zero()
+	// SAFETY: all arrays are fixed 256-element stack arrays.
+	unsafe {
+		let accp = acc.AsPtr()
+		let up = u.AsPtr()
+		let sp = sHatI.AsPtr()
+		let vp = vDec.AsPtr()
+		var i: I64 = 0
+		for i < params.k {
+			MlKemByteDecodeIntoPtr(params.du, ct, i * c1PolyBytes, up)
+			var c: I64 = 0
+			for c < 256 {
+				up[c] = MlKemDecompress(params.du, up[c])
+				c += 1
+			}
+			MlKemNttPtr(up)
+			MlKemByteDecodeIntoPtr(12, dkPke, 384 * i, sp)
+			MlKemMulAccumPtr(accp, sp, up)
+			i += 1
+		}
+		MlKemInvNttPtr(accp)
+
+		MlKemByteDecodeIntoPtr(params.dv, ct, params.k * c1PolyBytes, vp)
+		var idx: I64 = 0
+		for idx < 256 {
+			let w = MlKemSubMod(MlKemDecompress(params.dv, vp[idx]), accp[idx])
+			vp[idx] = MlKemCompress(1, w)
+			idx += 1
+		}
+		MlKemByteEncodePtr(1, vp, out.AsSlice(), 0)
+	}
+	out
 }
 
 /// FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
@@ -405,24 +769,30 @@ pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> Ml
 		return .Err(PqcError.New(.InvalidInput, "mlkem: seed z must be 32 bytes"))
 	}
 
-	let pke = KPkeKeyGen(params, d)
-	let hEk = Sha3_256(pke.ek)
+	let ek = ZeroBytes(params.ekSize)
+	let dk = ZeroBytes(params.dkSize)
+	let pkeDkEnd = 384 * params.k
+	let ekSl = ek.AsSlice()
+	let dkSl = dk.AsSlice()
+	KPkeKeyGenInto(params, d.AsSlice(), ekSl, dkSl[0..pkeDkEnd])
 
 	// dk = dk_PKE || ek || H(ek) || z
-	let dk: List[U8] = []
-	for b in pke.dk {
-		dk.Push(b)
+	var i: I64 = 0
+	for i < params.ekSize {
+		dkSl[pkeDkEnd + i] = ekSl[i]
+		i += 1
 	}
-	for b in pke.ek {
-		dk.Push(b)
+	let hOff = pkeDkEnd + params.ekSize
+	var hSp = KeccakSponge.NewSha3_256()
+	hSp.AbsorbSlice(ekSl)
+	hSp.SqueezeInto(dkSl[hOff..hOff + 32])
+	let zOff = hOff + 32
+	i = 0
+	for i < 32 {
+		dkSl[zOff + i] = z[i]
+		i += 1
 	}
-	for b in hEk {
-		dk.Push(b)
-	}
-	for b in z {
-		dk.Push(b)
-	}
-	.Ok(MlKemKeyPair{ ek: pke.ek; dk: dk })
+	.Ok(MlKemKeyPair{ ek: ek; dk: dk })
 }
 
 /// FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m).
@@ -438,11 +808,21 @@ pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> M
 		return .Err(PqcError.New(.InvalidKey, "mlkem: encapsulation key failed FIPS 203 modulus check"))
 	}
 
-	let hEk = Sha3_256(ek)
-	let gOut = Sha3_512(ConcatBytes(m, hEk))
-	let sharedSecret = SliceBytes(gOut, 0, 32)
-	let r = SliceBytes(gOut, 32, 64)
-	let ct = KPkeEncrypt(params, ek, m, r)
+	var hSp = KeccakSponge.NewSha3_256()
+	hSp.Absorb(ek)
+	let hEk: Array[U8, 32] = Array.Zero()
+	hSp.SqueezeInto(hEk.AsSlice())
+
+	var gSp = KeccakSponge.NewSha3_512()
+	gSp.Absorb(m)
+	gSp.AbsorbSlice(hEk.AsSlice())
+	let gOut: Array[U8, 64] = Array.Zero()
+	gSp.SqueezeInto(gOut.AsSlice())
+
+	let sharedSecret = List[U8].WithCapacity(32)
+	sharedSecret.AppendSlice(gOut.AsSlice()[0..32])
+	let ct = ZeroBytes(params.ctSize)
+	KPkeEncryptInto(params, ek.AsSlice(), m.AsSlice(), gOut.AsSlice()[32..64], ct.AsSlice())
 	.Ok(MlKemEncapsResult{ sharedSecret: sharedSecret; ciphertext: ct })
 }
 
@@ -460,27 +840,65 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 	let ekEnd = pkeDkEnd + params.ekSize
 	let hEnd = ekEnd + 32
 
-	let dkPke = SliceBytes(dk, 0, pkeDkEnd)
-	let ekPke = SliceBytes(dk, pkeDkEnd, ekEnd)
-	let h = SliceBytes(dk, ekEnd, hEnd)
-	let z = SliceBytes(dk, hEnd, hEnd + 32)
+	let dkSl = dk.AsSlice()
+	let dkPke = dkSl[0..pkeDkEnd]
+	let ekPke = dkSl[pkeDkEnd..ekEnd]
+	let h = dkSl[ekEnd..hEnd]
+	let z = dkSl[hEnd..hEnd + 32]
 
 	// FIPS 203 Section 7.3 hash check: H(ek_PKE) must equal stored h
-	if !EqualBytes(Sha3_256(ekPke), h) {
+	var hSp = KeccakSponge.NewSha3_256()
+	hSp.AbsorbSlice(ekPke)
+	let hCalc: Array[U8, 32] = Array.Zero()
+	hSp.SqueezeInto(hCalc.AsSlice())
+	var hDiff: U8 = 0u8
+	var hi: I64 = 0
+	for hi < 32 {
+		hDiff |= hCalc[hi] ^ h[hi]
+		hi += 1
+	}
+	if hDiff != 0u8 {
 		return .Err(PqcError.New(.InvalidKey, "mlkem: decapsulation key failed FIPS 203 hash check"))
 	}
 
-	let mPrime = KPkeDecrypt(params, dkPke, ct)
-	let gOut = Sha3_512(ConcatBytes(mPrime, h))
-	let kPrime = SliceBytes(gOut, 0, 32)
-	let rPrime = SliceBytes(gOut, 32, 64)
+	let mPrime = KPkeDecryptArray(params, dkPke, ct.AsSlice())
+	var gSp = KeccakSponge.NewSha3_512()
+	gSp.AbsorbSlice(mPrime.AsSlice())
+	gSp.AbsorbSlice(h)
+	let gOut: Array[U8, 64] = Array.Zero()
+	gSp.SqueezeInto(gOut.AsSlice())
 
 	// Implicit rejection key: K_bar = J(z || c) = SHAKE256(z || c, 32)
-	let kBar = Shake256(ConcatBytes(z, ct), 32)
-	let ctPrime = KPkeEncrypt(params, ekPke, mPrime, rPrime)
+	var jSp = KeccakSponge.NewShake256()
+	jSp.AbsorbSlice(z)
+	jSp.Absorb(ct)
+	let kBar: Array[U8, 32] = Array.Zero()
+	jSp.SqueezeInto(kBar.AsSlice())
 
-	// Constant-time conditional select without branching on decryption validity
-	.Ok(ConstantTimeEqSelect(ct, ctPrime, kPrime, kBar))
+	// Re-encrypt into stack buffer (max ctSize across ML-KEM-512/768/1024 is 1568 bytes).
+	let ctPrimeBuf: Array[U8, 1568] = Array.Zero()
+	let ctPrimeSl = ctPrimeBuf.AsSlice()[0..params.ctSize]
+	KPkeEncryptInto(params, ekPke, mPrime.AsSlice(), gOut.AsSlice()[32..64], ctPrimeSl)
+
+	// Constant-time conditional select without any branch on decryption validity.
+	var diff: U8 = 0u8
+	var ci: I64 = 0
+	let ctLen = ct.Len()
+	for ci < ctLen {
+		diff |= ct[ci] ^ ctPrimeSl[ci]
+		ci += 1
+	}
+	// Branchless mask from diff: 0x00 if diff == 0, 0xFF if diff != 0.
+	let d64 = diff as U64
+	let nzMask = (0u64 - ((d64 | 0u64 - d64) >> 63u64) & 0xFFu64) as U8
+	let out = List[U8].WithCapacity(32)
+	var oi: I64 = 0
+	for oi < 32 {
+		let kp = gOut[oi]
+		out.Push(kp ^ (nzMask & (kp ^ kBar[oi])))
+		oi += 1
+	}
+	.Ok(out)
 }
 
 /// FIPS 203 Algorithm 19: Randomized ML-KEM.KeyGen using the OS CSPRNG (`std.rand`).

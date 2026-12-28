@@ -23,6 +23,7 @@ const MLKEM_GAMMAS: Slice[I64] = [
 ]
 
 @Inline
+@NoGC
 fun MlKemBarrettReduce(x: I64) -> I64 {
 	// Exact branchless Barrett reduction mod 3329 for all 0 <= x <= 2 * 3329^2:
 	// V = floor(2^26 / 3329) = 20158.
@@ -33,6 +34,7 @@ fun MlKemBarrettReduce(x: I64) -> I64 {
 }
 
 @Inline
+@NoGC
 fun MlKemAddMod(a: I64, b: I64) -> I64 {
 	var s = a + b - MLKEM_Q
 	s += (s >> 63) & MLKEM_Q
@@ -40,6 +42,7 @@ fun MlKemAddMod(a: I64, b: I64) -> I64 {
 }
 
 @Inline
+@NoGC
 fun MlKemSubMod(a: I64, b: I64) -> I64 {
 	var d = a - b
 	d += (d >> 63) & MLKEM_Q
@@ -47,6 +50,7 @@ fun MlKemSubMod(a: I64, b: I64) -> I64 {
 }
 
 @Inline
+@NoGC
 fun MlKemMulMod(a: I64, b: I64) -> I64 {
 	MlKemBarrettReduce(a * b)
 }
@@ -62,7 +66,7 @@ fun MlKemPolyToArr(src: List[I64]) -> Array[I64, 256] {
 }
 
 fun MlKemArrToPoly(src: Array[I64, 256]) -> List[I64] {
-	let out: List[I64] = []
+	let out = List[I64].WithCapacity(256)
 	var i: I64 = 0
 	for i < 256 {
 		out.Push(src[i])
@@ -71,6 +75,7 @@ fun MlKemArrToPoly(src: Array[I64, 256]) -> List[I64] {
 	out
 }
 
+@NoGC
 fun MlKemPolyAddArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
 	var out: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
@@ -81,6 +86,7 @@ fun MlKemPolyAddArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
 	out
 }
 
+@NoGC
 fun MlKemPolyAddInPlace(var acc: Array[I64, 256], b: Array[I64, 256]) {
 	var i: I64 = 0
 	for i < 256 {
@@ -89,6 +95,7 @@ fun MlKemPolyAddInPlace(var acc: Array[I64, 256], b: Array[I64, 256]) {
 	}
 }
 
+@NoGC
 fun MlKemPolySubArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
 	var out: Array[I64, 256] = Array.Zero()
 	var i: I64 = 0
@@ -99,27 +106,44 @@ fun MlKemPolySubArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
 	out
 }
 
-/// FIPS 203 Algorithm 9: In-place Forward Number-Theoretic Transform (NTT).
-fun MlKemNttArr(var f: Array[I64, 256]) {
-	var k: I64 = 1
-	var length: I64 = 128
-	for length >= 2 {
-		var start: I64 = 0
-		for start < 256 {
-			let zeta = MLKEM_ZETAS[k]
-			k += 1
-			var j = start
-			let end = start + length
-			for j < end {
-				let t = MlKemMulMod(zeta, f[j + length])
-				let fj = f[j]
-				f[j + length] = MlKemSubMod(fj, t)
-				f[j] = MlKemAddMod(fj, t)
-				j += 1
+/// FIPS 203 Algorithm 9: In-place Forward Number-Theoretic Transform (NTT) via raw pointer.
+@NoGC
+unsafe fun MlKemNttPtr(fp: *I64) {
+	let zetas = MLKEM_ZETAS
+	fixed (zetas) {
+		// SAFETY: `zetas` has 128 static entries (`k` runs `1..128`); caller guarantees `fp` points to 256 `I64`s.
+		unsafe {
+			let zp = zetas.AsPtr()
+			var k: I64 = 1
+			var length: I64 = 128
+			for length >= 2 {
+				var start: I64 = 0
+				for start < 256 {
+					let zeta = zp[k]
+					k += 1
+					var j = start
+					let end = start + length
+					for j < end {
+						let t = MlKemMulMod(zeta, fp[j + length])
+						let fj = fp[j]
+						fp[j + length] = MlKemSubMod(fj, t)
+						fp[j] = MlKemAddMod(fj, t)
+						j += 1
+					}
+					start += length << 1
+				}
+				length = length >> 1
 			}
-			start += 2 * length
 		}
-		length = length >> 1
+	}
+}
+
+/// FIPS 203 Algorithm 9: In-place Forward Number-Theoretic Transform (NTT) on a stack array.
+@NoGC
+fun MlKemNttArr(var f: Array[I64, 256]) {
+	// SAFETY: `f` is a 256-element stack array.
+	unsafe {
+		MlKemNttPtr(f.AsPtr())
 	}
 }
 
@@ -130,33 +154,50 @@ fun MlKemNtt(src: List[I64]) -> List[I64] {
 	MlKemArrToPoly(f)
 }
 
-/// FIPS 203 Algorithm 10: In-place Inverse Number-Theoretic Transform (NTT^{-1}).
-fun MlKemInvNttArr(var f: Array[I64, 256]) {
-	var k: I64 = 127
-	var length: I64 = 2
-	for length <= 128 {
-		var start: I64 = 0
-		for start < 256 {
-			let zeta = MLKEM_ZETAS[k]
-			k -= 1
-			var j = start
-			let end = start + length
-			for j < end {
-				let t = f[j]
-				let fl = f[j + length]
-				f[j] = MlKemAddMod(t, fl)
-				f[j + length] = MlKemMulMod(zeta, MlKemSubMod(fl, t))
-				j += 1
+/// FIPS 203 Algorithm 10: In-place Inverse Number-Theoretic Transform (NTT^{-1}) via raw pointer.
+@NoGC
+unsafe fun MlKemInvNttPtr(fp: *I64) {
+	let zetas = MLKEM_ZETAS
+	fixed (zetas) {
+		// SAFETY: `zetas` has 128 static entries (`k` runs `127..1`); caller guarantees `fp` points to 256 `I64`s.
+		unsafe {
+			let zp = zetas.AsPtr()
+			var k: I64 = 127
+			var length: I64 = 2
+			for length <= 128 {
+				var start: I64 = 0
+				for start < 256 {
+					let zeta = zp[k]
+					k -= 1
+					var j = start
+					let end = start + length
+					for j < end {
+						let t = fp[j]
+						let fl = fp[j + length]
+						fp[j] = MlKemAddMod(t, fl)
+						fp[j + length] = MlKemMulMod(zeta, MlKemSubMod(fl, t))
+						j += 1
+					}
+					start += length << 1
+				}
+				length = length << 1
 			}
-			start += 2 * length
+			// Multiply by 128^{-1} mod 3329 = 3303
+			var i: I64 = 0
+			for i < 256 {
+				fp[i] = MlKemMulMod(fp[i], 3303)
+				i += 1
+			}
 		}
-		length = length << 1
 	}
-	// Multiply by 128^{-1} mod 3329 = 3303
-	var i: I64 = 0
-	for i < 256 {
-		f[i] = MlKemMulMod(f[i], 3303)
-		i += 1
+}
+
+/// FIPS 203 Algorithm 10: In-place Inverse Number-Theoretic Transform (NTT^{-1}) on a stack array.
+@NoGC
+fun MlKemInvNttArr(var f: Array[I64, 256]) {
+	// SAFETY: `f` is a 256-element stack array.
+	unsafe {
+		MlKemInvNttPtr(f.AsPtr())
 	}
 }
 
@@ -167,39 +208,49 @@ fun MlKemInvNtt(src: List[I64]) -> List[I64] {
 	MlKemArrToPoly(f)
 }
 
+/// Fused MultiplyNTTs accumulate directly via raw pointers (zero 2 KB struct copies).
+@NoGC
+unsafe fun MlKemMulAccumPtr(accp: *I64, ap: *I64, bp: *I64) {
+	let gammas = MLKEM_GAMMAS
+	fixed (gammas) {
+		// SAFETY: caller guarantees `accp`, `ap`, `bp` each point to 256 `I64`s; `gammas` has 128 static entries.
+		unsafe {
+			let gp = gammas.AsPtr()
+			var i: I64 = 0
+			for i < 128 {
+				let idx = i << 1
+				let a0 = ap[idx]
+				let a1 = ap[idx + 1]
+				let b0 = bp[idx]
+				let b1 = bp[idx + 1]
+				let a1b1 = MlKemMulMod(a1, b1)
+				let c0 = MlKemBarrettReduce(a0 * b0 + a1b1 * gp[i])
+				let c1 = MlKemBarrettReduce(a0 * b1 + a1 * b0)
+				accp[idx] = MlKemAddMod(accp[idx], c0)
+				accp[idx + 1] = MlKemAddMod(accp[idx + 1], c1)
+				i += 1
+			}
+		}
+	}
+}
+
 /// FIPS 203 Algorithms 11 & 12: MultiplyNTTs / BaseCaseMultiply (fixed-size array).
+@NoGC
 fun MlKemMultiplyNttsArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
-	var c: Array[I64, 256] = Array.Zero()
-	var i: I64 = 0
-	for i < 128 {
-		let idx = i << 1
-		let a0 = a[idx]
-		let a1 = a[idx + 1]
-		let b0 = b[idx]
-		let b1 = b[idx + 1]
-		let a1b1 = MlKemMulMod(a1, b1)
-		c[idx] = MlKemAddMod(MlKemMulMod(a0, b0), MlKemMulMod(a1b1, MLKEM_GAMMAS[i]))
-		c[idx + 1] = MlKemAddMod(MlKemMulMod(a0, b1), MlKemMulMod(a1, b0))
-		i += 1
+	let c: Array[I64, 256] = Array.Zero()
+	// SAFETY: `a`, `b`, `c` are 256-element stack arrays.
+	unsafe {
+		MlKemMulAccumPtr(c.AsPtr(), a.AsPtr(), b.AsPtr())
 	}
 	c
 }
 
-/// Fused MultiplyNTTs accumulate into `acc` (zero intermediate allocation).
+/// Fused MultiplyNTTs accumulate into `acc` (zero intermediate allocation, single Barrett on cross term).
+@NoGC
 fun MlKemMulAccumArr(var acc: Array[I64, 256], a: Array[I64, 256], b: Array[I64, 256]) {
-	var i: I64 = 0
-	for i < 128 {
-		let idx = i << 1
-		let a0 = a[idx]
-		let a1 = a[idx + 1]
-		let b0 = b[idx]
-		let b1 = b[idx + 1]
-		let a1b1 = MlKemMulMod(a1, b1)
-		let c0 = MlKemAddMod(MlKemMulMod(a0, b0), MlKemMulMod(a1b1, MLKEM_GAMMAS[i]))
-		let c1 = MlKemAddMod(MlKemMulMod(a0, b1), MlKemMulMod(a1, b0))
-		acc[idx] = MlKemAddMod(acc[idx], c0)
-		acc[idx + 1] = MlKemAddMod(acc[idx + 1], c1)
-		i += 1
+	// SAFETY: `acc`, `a`, `b` are 256-element arrays.
+	unsafe {
+		MlKemMulAccumPtr(acc.AsPtr(), a.AsPtr(), b.AsPtr())
 	}
 }
 

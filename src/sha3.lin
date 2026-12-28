@@ -1,5 +1,57 @@
 //! NIST FIPS 202: Keccak-f[1600], incremental Keccak sponge, SHA3-256, SHA3-512, SHAKE128, and SHAKE256.
 
+import core.mem
+
+@When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
+	@Inline
+	@NoGC
+	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
+		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
+		unsafe {
+			mem.ReadUnaligned[U64]((p + off) as *U64)
+		}
+	}
+
+	@Inline
+	@NoGC
+	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
+		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
+		unsafe {
+			mem.WriteUnaligned[U64]((dst + off) as *U64, v)
+		}
+	}
+}
+
+@When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
+	@Inline
+	@NoGC
+	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
+		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
+		unsafe {
+			(p[off] as U64) | ((p[off + 1] as U64) << 8u64) | ((p[off + 2] as U64) << 16u64) |
+				((p[off + 3] as U64) << 24u64) | ((p[off + 4] as U64) << 32u64) |
+				((p[off + 5] as U64) << 40u64) | ((p[off + 6] as U64) << 48u64) |
+				((p[off + 7] as U64) << 56u64)
+		}
+	}
+
+	@Inline
+	@NoGC
+	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
+		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
+		unsafe {
+			dst[off] = (v & 0xFFu64) as U8
+			dst[off + 1] = ((v >> 8u64) & 0xFFu64) as U8
+			dst[off + 2] = ((v >> 16u64) & 0xFFu64) as U8
+			dst[off + 3] = ((v >> 24u64) & 0xFFu64) as U8
+			dst[off + 4] = ((v >> 32u64) & 0xFFu64) as U8
+			dst[off + 5] = ((v >> 40u64) & 0xFFu64) as U8
+			dst[off + 6] = ((v >> 48u64) & 0xFFu64) as U8
+			dst[off + 7] = ((v >> 56u64) & 0xFFu64) as U8
+		}
+	}
+}
+
 const KECCAK_RC: Slice[U64] = [
 	0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808Au64, 0x8000000080008000u64,
 	0x000000000000808Bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,
@@ -90,7 +142,7 @@ fun KeccakF1600(var st: Array[U64, 25]) {
 				a19 ^= d4
 				a24 ^= d4
 
-				// Rho and Pi
+				// Rho and Pi (independent lane rotations maximize out-of-order ILP)
 				let b0 = a0
 				let b10 = Rotl64(a1, 1u64)
 				let b20 = Rotl64(a2, 62u64)
@@ -239,26 +291,22 @@ def KeccakSponge {
 		}
 	}
 
-	/// Absorbs `data` into the sponge.
+	/// Absorbs `data` slice into the sponge using unaligned 64-bit word XORs when aligned to 8-byte lane boundaries.
 	@NoGC
-	pub fun Absorb(var self, data: List[U8]) {
+	pub fun AbsorbSlice(var self, data: Slice[U8]) {
 		let n = data.Len()
 		if n == 0 {
 			return
 		}
 		fixed (data) {
-			// SAFETY: `data` is pinned by `fixed`; loop guards keep all reads within `0..n`.
+			// SAFETY: `data` is pinned by `fixed`; subtraction guards `n - i >= 8` keep all reads within `0..n`.
 			unsafe {
 				let dp = data.AsPtr()
 				var i: I64 = 0
 				for i < n {
 					if (self.pos & 7) == 0 && n - i >= 8 {
 						let lane = self.pos >> 3
-						let w = (dp[i] as U64) | ((dp[i + 1] as U64) << 8u64) |
-							((dp[i + 2] as U64) << 16u64) | ((dp[i + 3] as U64) << 24u64) |
-							((dp[i + 4] as U64) << 32u64) | ((dp[i + 5] as U64) << 40u64) |
-							((dp[i + 6] as U64) << 48u64) | ((dp[i + 7] as U64) << 56u64)
-						self.state[lane] = self.state[lane] ^ w
+						self.state[lane] = self.state[lane] ^ LoadU64LEPtr(dp, i)
 						self.pos += 8
 						i += 8
 						if self.pos == self.rate {
@@ -279,6 +327,12 @@ def KeccakSponge {
 				}
 			}
 		}
+	}
+
+	/// Absorbs `data` into the sponge.
+	@NoGC
+	pub fun Absorb(var self, data: List[U8]) {
+		self.AbsorbSlice(data.AsSlice())
 	}
 
 	/// Finalizes absorption with FIPS 202 pad10*1 padding and transitions to squeezing.
@@ -318,32 +372,106 @@ def KeccakSponge {
 		b
 	}
 
+	/// Squeezes `out.Len()` bytes directly into `out` without heap allocation using 64-bit word stores.
+	@NoGC
+	pub fun SqueezeInto(var self, out: Slice[U8]) {
+		if !self.squeezing {
+			self.Finalize()
+		}
+		let total = out.Len()
+		if total <= 0 {
+			return
+		}
+		fixed (out) {
+			// SAFETY: `out` is pinned by `fixed`; subtraction bounds `take - k >= 8` and `written + take <= total` guarantee valid writes.
+			unsafe {
+				let op = out.AsPtr()
+				var written: I64 = 0
+				for written < total {
+					if self.pos == self.rate {
+						KeccakF1600(var self.state)
+						self.pos = 0
+					}
+					let avail = self.rate - self.pos
+					let remain = total - written
+					let take = if remain < avail { remain } else { avail }
+					var k: I64 = 0
+					if (self.pos & 7) == 0 {
+						var lane = self.pos >> 3
+						for take - k >= 8 {
+							StoreU64LEPtr(op, written + k, self.state[lane])
+							lane += 1
+							k += 8
+						}
+					}
+					for k < take {
+						let p = self.pos + k
+						let lane = p >> 3
+						let shift = ((p & 7) << 3) as U64
+						op[written + k] = ((self.state[lane] >> shift) & 0xFFu64) as U8
+						k += 1
+					}
+					self.pos += take
+					written += take
+				}
+			}
+		}
+	}
+
+	/// Squeezes a full 168-byte SHAKE128 rate block into `buf` (auto-finalizes if needed).
+	@NoGC
+	fun SqueezeBlock168(var self, var buf: Array[U8, 168]) {
+		if !self.squeezing {
+			self.Finalize()
+		}
+		if self.pos == 168 {
+			KeccakF1600(var self.state)
+			self.pos = 0
+		}
+		// SAFETY: `buf` is a fixed 168-byte stack array; 21 8-byte stores cover `0..168`.
+		unsafe {
+			let bp = buf.AsPtr()
+			var lane: I64 = 0
+			for lane < 21 {
+				StoreU64LEPtr(bp, lane * 8, self.state[lane])
+				lane += 1
+			}
+		}
+		self.pos = 168
+	}
+
+	/// Squeezes a full 136-byte SHAKE256 rate block into `buf` (auto-finalizes if needed).
+	@NoGC
+	fun SqueezeBlock136(var self, var buf: Array[U8, 136]) {
+		if !self.squeezing {
+			self.Finalize()
+		}
+		if self.pos == 136 {
+			KeccakF1600(var self.state)
+			self.pos = 0
+		}
+		// SAFETY: `buf` is a fixed 136-byte stack array; 17 8-byte stores cover `0..136`.
+		unsafe {
+			let bp = buf.AsPtr()
+			var lane: I64 = 0
+			for lane < 17 {
+				StoreU64LEPtr(bp, lane * 8, self.state[lane])
+				lane += 1
+			}
+		}
+		self.pos = 136
+	}
+
 	/// Squeezes `outLen` bytes from the sponge (auto-finalizes if not yet finalized).
 	pub fun Squeeze(var self, outLen: I64) -> List[U8] {
 		if !self.squeezing {
 			self.Finalize()
 		}
-		let cap = if outLen > 0 { outLen } else { 0 }
-		let out = List[U8].WithCapacity(cap)
-		var remaining = outLen
-		for remaining > 0 {
-			if self.pos == self.rate {
-				KeccakF1600(var self.state)
-				self.pos = 0
-			}
-			let avail = self.rate - self.pos
-			let take = if remaining < avail { remaining } else { avail }
-			var k: I64 = 0
-			for k < take {
-				let p = self.pos + k
-				let lane = p >> 3
-				let shift = ((p & 7) << 3) as U64
-				out.Push(((self.state[lane] >> shift) & 0xFFu64) as U8)
-				k += 1
-			}
-			self.pos += take
-			remaining -= take
+		if outLen <= 0 {
+			return []
 		}
+		let out = ZeroBytes(outLen)
+		self.SqueezeInto(out.AsSlice())
 		out
 	}
 }
