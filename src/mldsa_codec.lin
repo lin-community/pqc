@@ -30,10 +30,10 @@ fun MlDsaPackBitsArr(bits: I64, vals: Array[I64, 256]) -> List[U8] {
 		var v = vals[i]
 		var j: I64 = 0
 		for j < bits {
-			if v & 1 != 0 {
+			if (v & 1) != 0 {
 				let byteIdx = bitPos >> 3
 				let bitOff = bitPos & 7
-				out.Set(byteIdx, out[byteIdx] | (1 << bitOff) as U8)
+				out.Set(byteIdx, out[byteIdx] | ((1 << bitOff) as U8))
 			}
 			v = v >> 1
 			bitPos += 1
@@ -55,8 +55,8 @@ fun MlDsaUnpackBitsArr(bits: I64, data: List[U8], off: I64) -> Array[I64, 256] {
 		for j < bits {
 			let byteIdx = off + (bitPos >> 3)
 			let bitOff = bitPos & 7
-			let bit = data[byteIdx] as I64 >> bitOff & 1
-			val = val | bit << j
+			let bit = ((data[byteIdx] as I64) >> bitOff) & 1
+			val = val | (bit << j)
 			bitPos += 1
 			j += 1
 		}
@@ -168,7 +168,7 @@ fun MlDsaSampleInBallArr(tau: I64, rho: List[U8]) -> Array[I64, 256] {
 			j = sp.SqueezeByte() as I64
 		}
 		c[i] = c[j]
-		let signBit = signBytes[signIdx >> 3] as I64 >> (signIdx & 7) & 1
+		let signBit = ((signBytes[signIdx >> 3] as I64) >> (signIdx & 7)) & 1
 		c[j] = if signBit == 1 { 8380416 } else { 1 }
 		signIdx += 1
 		i += 1
@@ -189,7 +189,7 @@ fun MlDsaRejNttPolyArr(rho: List[U8], s: U8, r: U8) -> Array[I64, 256] {
 	for n < 256 {
 		let b0 = sp.SqueezeByte() as I64
 		let b1 = sp.SqueezeByte() as I64
-		let b2 = sp.SqueezeByte() as I64 & 0x7F
+		let b2 = (sp.SqueezeByte() as I64) & 0x7F
 		let z = b0 + (b1 << 8) + (b2 << 16)
 		if z < MLDSA_Q {
 			a[n] = z
@@ -205,7 +205,7 @@ fun MlDsaRejBoundedPolyArr(eta: I64, rhoPrime: List[U8], nonce: I64) -> Array[I6
 	var sp = KeccakSponge.NewShake256()
 	sp.Absorb(rhoPrime)
 	sp.AbsorbByte((nonce & 0xFF) as U8)
-	sp.AbsorbByte((nonce >> 8 & 0xFF) as U8)
+	sp.AbsorbByte(((nonce >> 8) & 0xFF) as U8)
 	sp.Finalize()
 
 	var a: Array[I64, 256] = Array.Zero()
@@ -264,7 +264,7 @@ fun MlDsaExpandMaskArr(params: MlDsaParams, rhoDoublePrime: List[U8], mu: I64) -
 		var sp = KeccakSponge.NewShake256()
 		sp.Absorb(rhoDoublePrime)
 		sp.AbsorbByte((idx & 0xFF) as U8)
-		sp.AbsorbByte((idx >> 8 & 0xFF) as U8)
+		sp.AbsorbByte(((idx >> 8) & 0xFF) as U8)
 		let v = sp.Squeeze(outLen)
 		y.Push(MlDsaBitUnpackModQArr(v, 0, params.gamma1, params.gamma1Bits))
 		r += 1
@@ -302,7 +302,15 @@ fun MlDsaPkEncodeArr(params: MlDsaParams, rho: List[U8], t1: List[Array[I64, 256
 }
 
 /// FIPS 204 Algorithm 24: skEncode(rho, K, tr, s1, s2, t0) where s1, s2, t0 are signed centered.
-fun MlDsaSkEncodeArr(params: MlDsaParams, rho: List[U8], kSeed: List[U8], tr: List[U8], s1: List[Array[I64, 256]], s2: List[Array[I64, 256]], t0: List[Array[I64, 256]]) -> List[U8] {
+fun MlDsaSkEncodeArr(
+	params: MlDsaParams,
+	rho: List[U8],
+	kSeed: List[U8],
+	tr: List[U8],
+	s1: List[Array[I64, 256]],
+	s2: List[Array[I64, 256]],
+	t0: List[Array[I64, 256]],
+) -> List[U8] {
 	let out: List[U8] = []
 	for b in rho {
 		out.Push(b)
@@ -405,7 +413,12 @@ fun MlDsaSkDecodeArr(params: MlDsaParams, sk: List[U8]) -> MlDsaDecodedSk ! PqcE
 }
 
 /// FIPS 204 Algorithm 26: sigEncode(cTilde, z, h) where z is in canonical `[0, q-1]`.
-fun MlDsaSigEncodeArr(params: MlDsaParams, cTilde: List[U8], z: List[Array[I64, 256]], h: List[Array[I64, 256]]) -> List[U8] {
+fun MlDsaSigEncodeArr(
+	params: MlDsaParams,
+	cTilde: List[U8],
+	z: List[Array[I64, 256]],
+	h: List[Array[I64, 256]],
+) -> List[U8] {
 	let out: List[U8] = []
 	for b in cTilde {
 		out.Push(b)

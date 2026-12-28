@@ -18,12 +18,12 @@ fun BenchMlKem768KeyGen(b: ^testing.Bench) {
 	let d = BenchSeedBytes(1, 32)
 	let z = BenchSeedBytes(33, 32)
 	b.SetBytes(params.ekSize + params.dkSize)
-	b.Iter(() => {
+	b.Iter { =>
 		match MlKemKeyGenInternal(params, d, z) {
 			.Ok(kp) => b.Keep(kp.ek.Len() + kp.dk.Len())
 			.Err(_) => b.Keep(0)
 		}
-	})
+	}
 }
 
 @Bench
@@ -37,12 +37,12 @@ fun BenchMlKem768Encaps(b: ^testing.Bench) {
 		.Err(e) => panic ("pqc bench: MlKemKeyGenInternal failed: " + e.ToString())
 	}
 	b.SetBytes(params.ctSize + 32)
-	b.Iter(() => {
+	b.Iter { =>
 		match MlKemEncapsInternal(params, kp.ek, m) {
 			.Ok(enc) => b.Keep(enc.ciphertext.Len() + enc.sharedSecret.Len())
 			.Err(_) => b.Keep(0)
 		}
-	})
+	}
 }
 
 @Bench
@@ -60,12 +60,12 @@ fun BenchMlKem768Decaps(b: ^testing.Bench) {
 		.Err(e) => panic ("pqc bench: MlKemEncapsInternal failed: " + e.ToString())
 	}
 	b.SetBytes(params.ctSize + 32)
-	b.Iter(() => {
+	b.Iter { =>
 		match MlKemDecapsInternal(params, kp.dk, enc.ciphertext) {
 			.Ok(ss) => b.Keep(ss.Len())
 			.Err(_) => b.Keep(0)
 		}
-	})
+	}
 }
 
 @Bench
@@ -79,12 +79,12 @@ fun BenchMlDsa65Sign(b: ^testing.Bench) {
 		.Err(e) => panic ("pqc bench: MlDsaKeyGenInternal failed: " + e.ToString())
 	}
 	b.SetBytes(msg.Len() + params.sigSize)
-	b.Iter(() => {
+	b.Iter { =>
 		match MlDsaSignDeterministic(params, kp.sk, msg, ctx) {
 			.Ok(sig) => b.Keep(sig.Len())
 			.Err(_) => b.Keep(0)
 		}
-	})
+	}
 }
 
 @Bench
@@ -102,10 +102,10 @@ fun BenchMlDsa65Verify(b: ^testing.Bench) {
 		.Err(e) => panic ("pqc bench: MlDsaSignDeterministic failed: " + e.ToString())
 	}
 	b.SetBytes(msg.Len() + params.sigSize)
-	b.Iter(() => {
+	b.Iter { =>
 		match MlDsaVerify(params, kp.pk, msg, sig, ctx) {
 			.Ok(valid) => b.Keep(valid)
 			.Err(_) => b.Keep(false)
 		}
-	})
+	}
 }

@@ -305,7 +305,9 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 			z.Push(zi)
 			i += 1
 		}
-		if !zOk { continue }
+		if !zOk {
+			continue
+		}
 
 		// r0 = LowBits(w - cs2), check ||r0||_inf < gamma2 - beta
 		let wMinusCs2: List[Array[I64, 256]] = []
@@ -323,11 +325,15 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 				}
 				j += 1
 			}
-			if !r0Ok { break }
+			if !r0Ok {
+				break
+			}
 			wMinusCs2.Push(diff)
 			i += 1
 		}
-		if !r0Ok { continue }
+		if !r0Ok {
+			continue
+		}
 
 		// ct0 = InvNTT(cHat * t0Hat); check ||ct0||_inf < gamma2 and weight(h) <= omega
 		let h: List[Array[I64, 256]] = []
@@ -360,7 +366,9 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 			h.Push(hi)
 			i += 1
 		}
-		if !hintOk { continue }
+		if !hintOk {
+			continue
+		}
 
 		return .Ok(MlDsaSigEncodeArr(params, cTilde, z, h))
 	}
@@ -369,7 +377,9 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 
 /// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
 pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8], sig: List[U8]) -> Bool {
-	if pk.Len() != params.pkSize || sig.Len() != params.sigSize { return false }
+	if pk.Len() != params.pkSize || sig.Len() != params.sigSize {
+		return false
+	}
 	let rho = SliceBytes(pk, 0, 32)
 	let t1: List[Array[I64, 256]] = []
 	var i: I64 = 0
@@ -383,7 +393,9 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 		.Err(_) => return false
 	}
 
-	if MlDsaVecInfNormArr(decSig.z) >= params.gamma1 - params.beta { return false }
+	if MlDsaVecInfNormArr(decSig.z) >= params.gamma1 - params.beta {
+		return false
+	}
 
 	let aHat = MlDsaExpandAArr(params, rho)
 	let tr = Shake256(pk, 64)
@@ -446,7 +458,7 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 
 /// FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
 pub fun MlDsaKeyGen(params: MlDsaParams) -> MlDsaKeyPair ! PqcError {
-	let xi = match rand.RandomBytes(32) {
+	let xi = match rand.Bytes(32) {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating xi"))
 	}
@@ -456,7 +468,7 @@ pub fun MlDsaKeyGen(params: MlDsaParams) -> MlDsaKeyPair ! PqcError {
 /// FIPS 204 Algorithm 2: Hedged ML-DSA.Sign(sk, M, ctx) using the OS CSPRNG (`std.rand`).
 pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	let mPrime = try MlDsaBuildMPrime(msg, ctx)
-	let rnd = match rand.RandomBytes(32) {
+	let rnd = match rand.Bytes(32) {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating rnd"))
 	}
