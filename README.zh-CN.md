@@ -1,10 +1,12 @@
 # pqc
 
+[English](README.md) | 简体中文
+
 面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin（`[pure]`，零外部依赖）后量子密码库，实现 NIST 标准化的后量子密码套件：
 
-- **NIST FIPS 202**：SHA-3（`SHA3-256`、`SHA3-512`）、SHAKE（`SHAKE128`、`SHAKE256`）以及基于 Keccak-*f*[1600] 的增量式 `KeccakSponge`（`Absorb` / `Squeeze`）。
-- **NIST FIPS 203**：**ML-KEM**（`ML-KEM-512`、`ML-KEM-768`、`ML-KEM-1024`）密钥封装机制，采用精确整数算术、Barrett 模约简、第 7.2/7.3 节输入校验以及常数时间隐式拒绝。
-- **NIST FIPS 204**：**ML-DSA**（`ML-DSA-44`、`ML-DSA-65`、`ML-DSA-87`）数字签名算法，采用 Montgomery 域 NTT、域分离上下文字符串（`0x00 || len(ctx) || ctx || M`）、对冲（hedged）与确定性签名，以及严格的规范提示（hint）校验。
+- **NIST FIPS 202**：SHA-3（`SHA3-256`、`SHA3-512`）、SHAKE（`SHAKE128`、`SHAKE256`）以及基于标量通道展开的 Keccak-*f*[1600] 增量式 `KeccakSponge`（`Absorb` / `Squeeze`）。
+- **NIST FIPS 203**：**ML-KEM**（`ML-KEM-512`、`ML-KEM-768`、`ML-KEM-1024`）密钥封装机制，采用精确整数算术、零拷贝指针 NTT/编解码、无除法 `Compress`/`Decompose`、Barrett 模约简、第 7.2/7.3 节输入校验以及常数时间隐式拒绝。
+- **NIST FIPS 204**：**ML-DSA**（`ML-DSA-44`、`ML-DSA-65`、`ML-DSA-87`）数字签名算法，采用零拷贝指针 Montgomery 域 NTT/编解码、流式验签、域分离上下文字符串（`0x00 || len(ctx) || ctx || M`）、对冲（hedged）与确定性签名，以及严格的规范提示（hint）校验。
 
 全部算法均与独立的 NIST FIPS 202 / 203 / 204 参考实现（Python `hashlib` 与 Go 1.27 FIPS 140-3 `crypto/sha3`、`crypto/mlkem`、`crypto/mldsa`）完成逐比特交叉验证。
 
@@ -30,8 +32,10 @@
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.2.0"
+"lin-community/pqc" = "0.2.1"
 ```
+
+要求 Lin `>=0.22.0`（已迁移至 `0.22` 标准库 hex/rand）。
 
 ```bash
 lin fetch
@@ -175,7 +179,7 @@ pub fun Main() -> I64 {
 
 ## 性能基线
 
-在 `lin 0.20.2 (aarch64-macos)` 上执行 `lin bench . --samples 5 --time 200ms` 实测（固定种子的确定性内部/签名路径）：
+历史基线，在 `lin 0.20.2 (aarch64-macos)` 上执行 `lin bench . --samples 5 --time 200ms` 实测（固定种子的确定性内部/签名路径，早于 `0.2.1` Keccak 展开、零拷贝指针 NTT/编解码、无除法 `Compress`/`Decompose` 与流式 ML-DSA 验签优化）：
 
 | 基准用例 | 中位数 | B/op | allocs/op | 说明 |
 | --- | --- | --- | --- | --- |

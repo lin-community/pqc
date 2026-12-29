@@ -1,10 +1,12 @@
 # pqc
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin (`[pure]`, zero external dependencies) Post-Quantum Cryptography library for the [Lin](https://github.com/linlang-dev/lin) programming language, implementing NIST's standardized post-quantum cryptographic suite:
 
-- **NIST FIPS 202**: SHA-3 (`SHA3-256`, `SHA3-512`), SHAKE (`SHAKE128`, `SHAKE256`), and incremental `KeccakSponge` (`Absorb` / `Squeeze`) over Keccak-*f*[1600].
-- **NIST FIPS 203**: **ML-KEM** (`ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`) key encapsulation mechanism with exact integer arithmetic, Barrett modular reduction, Section 7.2/7.3 input validation, and constant-time implicit rejection.
-- **NIST FIPS 204**: **ML-DSA** (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) digital signature algorithm with Montgomery-domain NTT, domain-separated context strings (`0x00 || len(ctx) || ctx || M`), hedged & deterministic signing, and strict canonical hint validation.
+- **NIST FIPS 202**: SHA-3 (`SHA3-256`, `SHA3-512`), SHAKE (`SHAKE128`, `SHAKE256`), and incremental `KeccakSponge` (`Absorb` / `Squeeze`) over scalar-lane unrolled Keccak-*f*[1600].
+- **NIST FIPS 203**: **ML-KEM** (`ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`) key encapsulation mechanism with exact integer arithmetic, zero-copy pointer NTT/codec, division-free `Compress`/`Decompose`, Barrett modular reduction, Section 7.2/7.3 input validation, and constant-time implicit rejection.
+- **NIST FIPS 204**: **ML-DSA** (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) digital signature algorithm with zero-copy pointer Montgomery-domain NTT/codec, streaming verification, domain-separated context strings (`0x00 || len(ctx) || ctx || M`), hedged & deterministic signing, and strict canonical hint validation.
 
 All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 / 203 / 204 reference implementations (Python `hashlib` and Go 1.27 FIPS 140-3 `crypto/sha3`, `crypto/mlkem`, and `crypto/mldsa`).
 
@@ -30,8 +32,10 @@ All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.2.0"
+"lin-community/pqc" = "0.2.1"
 ```
+
+Requires Lin `>=0.22.0` (uses `0.22` stdlib hex/rand helpers).
 
 ```bash
 lin fetch
@@ -179,7 +183,7 @@ pub fun Main() -> I64 {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2 (aarch64-macos)` (deterministic internal/signing variants with fixed seeds):
+Historical baseline measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2 (aarch64-macos)` (deterministic internal/signing variants with fixed seeds, prior to the `0.2.1` Keccak unrolling, zero-copy pointer NTT/codec, division-free `Compress`/`Decompose`, and streaming ML-DSA verification optimizations):
 
 | Benchmark | Median | B/op | allocs/op | Notes |
 | --- | --- | --- | --- | --- |
