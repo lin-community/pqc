@@ -1,5 +1,6 @@
 //! NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM-512, ML-KEM-768, ML-KEM-1024).
 
+import core.mem
 import std.rand
 
 /// Parameter set for NIST FIPS 203 ML-KEM.
@@ -399,8 +400,9 @@ fun MlKemByteDecodeArr(d: I64, data: List[U8], off: I64) -> Array[I64, 256] {
 	MlKemByteDecodeSliceArr(d, data.AsSlice(), off)
 }
 
-/// FIPS 203 Section 7.2: Encapsulation key modulus check (all 12-bit values in `t_hat` must be < 3329).
-fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
+/// FIPS 203 Section 7.2: Encapsulation key modulus check on a raw slice (all 12-bit values in `t_hat` must be < 3329).
+@NoGC
+fun MlKemValidateEkModulusSlice(k: I64, ek: Slice[U8]) -> Bool {
 	let totalBytes = 384 * k
 	if ek.Len() < totalBytes {
 		return false
@@ -426,6 +428,11 @@ fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
 	true
 }
 
+/// FIPS 203 Section 7.2: Encapsulation key modulus check (all 12-bit values in `t_hat` must be < 3329).
+fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
+	MlKemValidateEkModulusSlice(k, ek.AsSlice())
+}
+
 /// FIPS 203 Algorithm 7: Block-buffered SampleNTT(rho || b1 || b2) directly into raw pointer `ap` (256 entries).
 @NoGC
 unsafe fun MlKemSampleNttIntoPtr(rho: Slice[U8], b1: U8, b2: U8, ap: *I64) {
@@ -435,7 +442,8 @@ unsafe fun MlKemSampleNttIntoPtr(rho: Slice[U8], b1: U8, b2: U8, ap: *I64) {
 	sp.AbsorbByte(b2)
 	sp.Finalize()
 
-	var buf: Array[U8, 168] = Array.Zero()
+	// SAFETY: POD 168-byte stack buffer fully overwritten by `SqueezeBlock168` before read.
+	var buf: Array[U8, 168] = unsafe mem.Uninit[Array[U8, 168]]()
 	var n: I64 = 0
 	// SAFETY: caller guarantees `ap` points to 256 writable `I64`s; `buf` has 168 bytes (56 triplets per block).
 	unsafe {
@@ -544,7 +552,8 @@ unsafe fun MlKemPrfCbdIntoPtr(eta: I64, sigma: Slice[U8], n: U8, fp: *I64) {
 	sp.AbsorbSlice(sigma)
 	sp.AbsorbByte(n)
 	if eta == 2 {
-		let buf: Array[U8, 128] = Array.Zero()
+		// SAFETY: POD 128-byte stack buffer fully overwritten by `SqueezeInto` before read.
+		let buf: Array[U8, 128] = unsafe mem.Uninit[Array[U8, 128]]()
 		sp.SqueezeInto(buf.AsSlice())
 		// SAFETY: caller guarantees `fp` points to 256 writable `I64`s.
 		unsafe {
@@ -552,7 +561,8 @@ unsafe fun MlKemPrfCbdIntoPtr(eta: I64, sigma: Slice[U8], n: U8, fp: *I64) {
 		}
 		return
 	}
-	let buf: Array[U8, 192] = Array.Zero()
+	// SAFETY: POD 192-byte stack buffer fully overwritten by `SqueezeInto` before read.
+	let buf: Array[U8, 192] = unsafe mem.Uninit[Array[U8, 192]]()
 	sp.SqueezeInto(buf.AsSlice())
 	// SAFETY: caller guarantees `fp` points to 256 writable `I64`s.
 	unsafe {
@@ -572,10 +582,14 @@ fun KPkeKeyGenInto(params: MlKemParams, d: Slice[U8], ekSl: Slice[U8], dkPkeSl: 
 	let sigma = gOut.AsSlice()[32..64]
 
 	// All FIPS 203 parameter sets have k <= 4, so k*256 <= 1024 coefficients fit cleanly on the stack.
-	let sHat: Array[I64, 1024] = Array.Zero()
-	let eHat: Array[I64, 1024] = Array.Zero()
-	let aij: Array[I64, 256] = Array.Zero()
-	let acc: Array[I64, 256] = Array.Zero()
+	// SAFETY: POD stack arrays; `sHat[0..k*256]`, `eHat[0..k*256]`, `aij`, and `acc` are fully written before read.
+	let sHat: Array[I64, 1024] = unsafe mem.Uninit[Array[I64, 1024]]()
+	// SAFETY: POD stack array fully written for indices `0..k*256` before read.
+	let eHat: Array[I64, 1024] = unsafe mem.Uninit[Array[I64, 1024]]()
+	// SAFETY: POD stack array fully overwritten by `MlKemSampleNttIntoPtr` before read.
+	let aij: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array zeroed per row immediately before accumulation.
+	let acc: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
 
 	// SAFETY: `params.k <= 4`, so `i * 256 + 255 < 1024`; all buffers are fixed stack arrays.
 	unsafe {
@@ -646,13 +660,20 @@ fun KPkeKeyGenInto(params: MlKemParams, d: Slice[U8], ekSl: Slice[U8], dkPkeSl: 
 /// FIPS 203 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r) writing directly into `ctSl` (zero heap allocs).
 @NoGC
 fun KPkeEncryptInto(params: MlKemParams, ekPke: Slice[U8], m: Slice[U8], r: Slice[U8], ctSl: Slice[U8]) {
-	let tHat: Array[I64, 1024] = Array.Zero()
-	let yHat: Array[I64, 1024] = Array.Zero()
-	let e1: Array[I64, 1024] = Array.Zero()
-	let e2: Array[I64, 256] = Array.Zero()
-	let aji: Array[I64, 256] = Array.Zero()
-	let acc: Array[I64, 256] = Array.Zero()
-	let mBits: Array[I64, 256] = Array.Zero()
+	// SAFETY: POD stack arrays; all active slices `0..k*256` and 256-coeff scratch buffers are fully written before read.
+	let tHat: Array[I64, 1024] = unsafe mem.Uninit[Array[I64, 1024]]()
+	// SAFETY: POD stack array fully written for indices `0..k*256` before read.
+	let yHat: Array[I64, 1024] = unsafe mem.Uninit[Array[I64, 1024]]()
+	// SAFETY: POD stack array fully written for indices `0..k*256` before read.
+	let e1: Array[I64, 1024] = unsafe mem.Uninit[Array[I64, 1024]]()
+	// SAFETY: POD stack array fully written by `MlKemPrfCbdIntoPtr` before read.
+	let e2: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully written by `MlKemSampleNttIntoPtr` before read.
+	let aji: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array zeroed per row before accumulation.
+	let acc: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully written by `MlKemByteDecodeIntoPtr` before read.
+	let mBits: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
 
 	let rho = ekPke[384 * params.k..384 * params.k + 32]
 	let c1PolyBytes = 32 * params.du
@@ -746,10 +767,14 @@ fun KPkeEncryptInto(params: MlKemParams, ekPke: Slice[U8], m: Slice[U8], r: Slic
 fun KPkeDecryptArray(params: MlKemParams, dkPke: Slice[U8], ct: Slice[U8]) -> Array[U8, 32] {
 	let c1PolyBytes = 32 * params.du
 	let acc: Array[I64, 256] = Array.Zero()
-	let u: Array[I64, 256] = Array.Zero()
-	let sHatI: Array[I64, 256] = Array.Zero()
-	let vDec: Array[I64, 256] = Array.Zero()
-	let out: Array[U8, 32] = Array.Zero()
+	// SAFETY: POD stack arrays fully overwritten by `MlKemByteDecodeIntoPtr` / `MlKemByteEncodePtr` before read.
+	let u: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully overwritten by `MlKemByteDecodeIntoPtr` before read.
+	let sHatI: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully overwritten by `MlKemByteDecodeIntoPtr` before read.
+	let vDec: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully overwritten by `MlKemByteEncodePtr` before return.
+	let out: Array[U8, 32] = unsafe mem.Uninit[Array[U8, 32]]()
 	// SAFETY: all arrays are fixed 256-element stack arrays.
 	unsafe {
 		let accp = acc.AsPtr()
@@ -786,6 +811,51 @@ fun KPkeDecryptArray(params: MlKemParams, dkPke: Slice[U8], ct: Slice[U8]) -> Ar
 	out
 }
 
+/// FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z) writing directly into caller slices
+/// (`ek.Len() == params.ekSize`, `dk.Len() == params.dkSize`, zero heap allocs).
+@NoGC
+pub fun MlKemKeyGenInternalInto(
+	params: MlKemParams,
+	d: Slice[U8],
+	z: Slice[U8],
+	ek: Slice[U8],
+	dk: Slice[U8],
+) -> Unit ! PqcError {
+	if d.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: seed d must be 32 bytes"))
+	}
+	if z.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: seed z must be 32 bytes"))
+	}
+	if ek.Len() != params.ekSize {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: output ek buffer length mismatch"))
+	}
+	if dk.Len() != params.dkSize {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: output dk buffer length mismatch"))
+	}
+
+	let pkeDkEnd = 384 * params.k
+	KPkeKeyGenInto(params, d, ek, dk[0..pkeDkEnd])
+
+	// dk = dk_PKE || ek || H(ek) || z
+	var i: I64 = 0
+	for i < params.ekSize {
+		dk[pkeDkEnd + i] = ek[i]
+		i += 1
+	}
+	let hOff = pkeDkEnd + params.ekSize
+	var hSp = KeccakSponge.NewSha3_256()
+	hSp.AbsorbSlice(ek)
+	hSp.SqueezeInto(dk[hOff..hOff + 32])
+	let zOff = hOff + 32
+	i = 0
+	for i < 32 {
+		dk[zOff + i] = z[i]
+		i += 1
+	}
+	.Ok(.())
+}
+
 /// FIPS 203 Algorithm 16: Deterministic ML-KEM.KeyGen_internal(d, z).
 /// Requires 32-byte seeds `d` and `z`.
 pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> MlKemKeyPair ! PqcError {
@@ -795,31 +865,58 @@ pub fun MlKemKeyGenInternal(params: MlKemParams, d: List[U8], z: List[U8]) -> Ml
 	if z.Len() != 32 {
 		return .Err(PqcError.New(.InvalidInput, "mlkem: seed z must be 32 bytes"))
 	}
-
 	let ek = ZeroBytes(params.ekSize)
 	let dk = ZeroBytes(params.dkSize)
-	let pkeDkEnd = 384 * params.k
-	let ekSl = ek.AsSlice()
-	let dkSl = dk.AsSlice()
-	KPkeKeyGenInto(params, d.AsSlice(), ekSl, dkSl[0..pkeDkEnd])
-
-	// dk = dk_PKE || ek || H(ek) || z
-	var i: I64 = 0
-	for i < params.ekSize {
-		dkSl[pkeDkEnd + i] = ekSl[i]
-		i += 1
-	}
-	let hOff = pkeDkEnd + params.ekSize
-	var hSp = KeccakSponge.NewSha3_256()
-	hSp.AbsorbSlice(ekSl)
-	hSp.SqueezeInto(dkSl[hOff..hOff + 32])
-	let zOff = hOff + 32
-	i = 0
-	for i < 32 {
-		dkSl[zOff + i] = z[i]
-		i += 1
-	}
+	try MlKemKeyGenInternalInto(params, d.AsSlice(), z.AsSlice(), ek.AsSlice(), dk.AsSlice())
 	.Ok(MlKemKeyPair{ ek: ek; dk: dk })
+}
+
+/// FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m) writing directly into caller slices
+/// (`ct.Len() == params.ctSize`, `sharedSecret.Len() == 32`, zero heap allocs).
+@NoGC
+pub fun MlKemEncapsInternalInto(
+	params: MlKemParams,
+	ek: Slice[U8],
+	m: Slice[U8],
+	ct: Slice[U8],
+	sharedSecret: Slice[U8],
+) -> Unit ! PqcError {
+	if m.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: randomness m must be 32 bytes"))
+	}
+	if ek.Len() != params.ekSize {
+		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid encapsulation key length"))
+	}
+	if ct.Len() != params.ctSize {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: output ciphertext buffer length mismatch"))
+	}
+	if sharedSecret.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: output sharedSecret buffer must be 32 bytes"))
+	}
+	if !MlKemValidateEkModulusSlice(params.k, ek) {
+		return .Err(PqcError.New(.InvalidKey, "mlkem: encapsulation key failed FIPS 203 modulus check"))
+	}
+
+	var hSp = KeccakSponge.NewSha3_256()
+	hSp.AbsorbSlice(ek)
+	let hEk: Array[U8, 32] = Array.Zero()
+	hSp.SqueezeInto(hEk.AsSlice())
+
+	var gSp = KeccakSponge.NewSha3_512()
+	gSp.AbsorbSlice(m)
+	gSp.AbsorbSlice(hEk.AsSlice())
+	let gOut: Array[U8, 64] = Array.Zero()
+	gSp.SqueezeInto(gOut.AsSlice())
+
+	var i: I64 = 0
+	for i < 32 {
+		sharedSecret[i] = gOut[i]
+		i += 1
+	}
+	KPkeEncryptInto(params, ek, m, gOut.AsSlice()[32..64], ct)
+	gSp.Zeroize()
+	ZeroizeSlice(gOut.AsSlice())
+	.Ok(.())
 }
 
 /// FIPS 203 Algorithm 17: Deterministic ML-KEM.Encaps_internal(ek, m).
@@ -831,49 +928,39 @@ pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> M
 	if ek.Len() != params.ekSize {
 		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid encapsulation key length"))
 	}
-	if !MlKemValidateEkModulus(params.k, ek) {
-		return .Err(PqcError.New(.InvalidKey, "mlkem: encapsulation key failed FIPS 203 modulus check"))
-	}
-
-	var hSp = KeccakSponge.NewSha3_256()
-	hSp.Absorb(ek)
-	let hEk: Array[U8, 32] = Array.Zero()
-	hSp.SqueezeInto(hEk.AsSlice())
-
-	var gSp = KeccakSponge.NewSha3_512()
-	gSp.Absorb(m)
-	gSp.AbsorbSlice(hEk.AsSlice())
-	let gOut: Array[U8, 64] = Array.Zero()
-	gSp.SqueezeInto(gOut.AsSlice())
-
-	let sharedSecret = List[U8].WithCapacity(32)
-	sharedSecret.AppendSlice(gOut.AsSlice()[0..32])
+	let sharedSecret = ZeroBytes(32)
 	let ct = ZeroBytes(params.ctSize)
-	KPkeEncryptInto(params, ek.AsSlice(), m.AsSlice(), gOut.AsSlice()[32..64], ct.AsSlice())
-	gSp.Zeroize()
-	ZeroizeSlice(gOut.AsSlice())
+	try MlKemEncapsInternalInto(params, ek.AsSlice(), m.AsSlice(), ct.AsSlice(), sharedSecret.AsSlice())
 	.Ok(MlKemEncapsResult{ sharedSecret: sharedSecret; ciphertext: ct })
 }
 
-/// FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) with implicit rejection.
-/// Performs FIPS 203 Section 7.3 validation (lengths and `H(ek) == h`) and constant-time selection.
-pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! PqcError {
+/// FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) writing the 32-byte shared secret directly into
+/// `sharedSecret` (`sharedSecret.Len() == 32`, zero heap allocs) with constant-time implicit rejection.
+@NoGC
+pub fun MlKemDecapsInternalInto(
+	params: MlKemParams,
+	dk: Slice[U8],
+	ct: Slice[U8],
+	sharedSecret: Slice[U8],
+) -> Unit ! PqcError {
 	if dk.Len() != params.dkSize {
 		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid decapsulation key length"))
 	}
 	if ct.Len() != params.ctSize {
 		return .Err(PqcError.New(.InvalidCiphertext, "mlkem: invalid ciphertext length"))
 	}
+	if sharedSecret.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "mlkem: output sharedSecret buffer must be 32 bytes"))
+	}
 
 	let pkeDkEnd = 384 * params.k
 	let ekEnd = pkeDkEnd + params.ekSize
 	let hEnd = ekEnd + 32
 
-	let dkSl = dk.AsSlice()
-	let dkPke = dkSl[0..pkeDkEnd]
-	let ekPke = dkSl[pkeDkEnd..ekEnd]
-	let h = dkSl[ekEnd..hEnd]
-	let z = dkSl[hEnd..hEnd + 32]
+	let dkPke = dk[0..pkeDkEnd]
+	let ekPke = dk[pkeDkEnd..ekEnd]
+	let h = dk[ekEnd..hEnd]
+	let z = dk[hEnd..hEnd + 32]
 
 	// FIPS 203 Section 7.3 hash check: H(ek_PKE) must equal stored h
 	var hSp = KeccakSponge.NewSha3_256()
@@ -890,7 +977,7 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 		return .Err(PqcError.New(.InvalidKey, "mlkem: decapsulation key failed FIPS 203 hash check"))
 	}
 
-	let mPrime = KPkeDecryptArray(params, dkPke, ct.AsSlice())
+	let mPrime = KPkeDecryptArray(params, dkPke, ct)
 	var gSp = KeccakSponge.NewSha3_512()
 	gSp.AbsorbSlice(mPrime.AsSlice())
 	gSp.AbsorbSlice(h)
@@ -900,12 +987,13 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 	// Implicit rejection key: K_bar = J(z || c) = SHAKE256(z || c, 32)
 	var jSp = KeccakSponge.NewShake256()
 	jSp.AbsorbSlice(z)
-	jSp.Absorb(ct)
+	jSp.AbsorbSlice(ct)
 	let kBar: Array[U8, 32] = Array.Zero()
 	jSp.SqueezeInto(kBar.AsSlice())
 
 	// Re-encrypt into stack buffer (max ctSize across ML-KEM-512/768/1024 is 1568 bytes).
-	let ctPrimeBuf: Array[U8, 1568] = Array.Zero()
+	// SAFETY: POD stack buffer; `KPkeEncryptInto` fully writes `0..params.ctSize` before comparison.
+	let ctPrimeBuf: Array[U8, 1568] = unsafe mem.Uninit[Array[U8, 1568]]()
 	let ctPrimeSl = ctPrimeBuf.AsSlice()[0..params.ctSize]
 	KPkeEncryptInto(params, ekPke, mPrime.AsSlice(), gOut.AsSlice()[32..64], ctPrimeSl)
 
@@ -920,11 +1008,10 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 	// Branchless mask from diff: 0x00 if diff == 0, 0xFF if diff != 0.
 	let d64 = diff as U64
 	let nzMask = (0u64 - ((d64 | 0u64 - d64) >> 63u64) & 0xFFu64) as U8
-	let out = List[U8].WithCapacity(32)
 	var oi: I64 = 0
 	for oi < 32 {
 		let kp = gOut[oi]
-		out.Push(kp ^ (nzMask & (kp ^ kBar[oi])))
+		sharedSecret[oi] = kp ^ (nzMask & (kp ^ kBar[oi]))
 		oi += 1
 	}
 	gSp.Zeroize()
@@ -933,6 +1020,20 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 	ZeroizeSlice(gOut.AsSlice())
 	ZeroizeSlice(kBar.AsSlice())
 	ZeroizeSlice(ctPrimeBuf.AsSlice())
+	.Ok(.())
+}
+
+/// FIPS 203 Algorithm 18: ML-KEM.Decaps_internal(dk, c) with implicit rejection.
+/// Performs FIPS 203 Section 7.3 validation (lengths and `H(ek) == h`) and constant-time selection.
+pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> List[U8] ! PqcError {
+	if dk.Len() != params.dkSize {
+		return .Err(PqcError.New(.InvalidKey, "mlkem: invalid decapsulation key length"))
+	}
+	if ct.Len() != params.ctSize {
+		return .Err(PqcError.New(.InvalidCiphertext, "mlkem: invalid ciphertext length"))
+	}
+	let out = ZeroBytes(32)
+	try MlKemDecapsInternalInto(params, dk.AsSlice(), ct.AsSlice(), out.AsSlice())
 	.Ok(out)
 }
 

@@ -160,19 +160,19 @@ pub fun Main() -> I64 {
 - `ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — constant-time conditional byte selection
 
 ### FIPS 202 (`src/sha3.lin`)
-- `KeccakSponge`: `New(rate, delim)`, `NewSha3_256()`, `NewSha3_512()`, `NewShake128()`, `NewShake256()`, `Absorb(data)`, `AbsorbByte(b)`, `Finalize()`, `Squeeze(outLen)`, `SqueezeByte()`
-- One-shot: `Sha3_256`, `Sha3_256Hex`, `Sha3_512`, `Sha3_512Hex`, `Shake128`, `Shake128Hex`, `Shake256`, `Shake256Hex`
+- `KeccakSponge`: `New(rate, delim)`, `NewSha3_256()`, `NewSha3_512()`, `NewShake128()`, `NewShake256()`, `Absorb(data)`, `AbsorbSlice(data)`, `AbsorbByte(b)`, `Finalize()`, `Squeeze(outLen)`, `SqueezeInto(out)`, `SqueezeByte()`, `Zeroize()`
+- One-shot & zero-alloc `*Into`: `Sha3_256`, `Sha3_256Into`, `Sha3_256Hex`, `Sha3_512`, `Sha3_512Into`, `Sha3_512Hex`, `Shake128`, `Shake128Into`, `Shake128Hex`, `Shake256`, `Shake256Into`, `Shake256Hex`
 
 ### FIPS 203 (`src/mlkem.lin`)
 - `MlKemParams`: `MlKem512()`, `MlKem768()`, `MlKem1024()`
-- `MlKemKeyPair { ek, dk }`, `MlKemEncapsResult { sharedSecret, ciphertext }`
+- `MlKemKeyPair { ek, dk }`, `MlKemEncapsResult { sharedSecret, ciphertext }` (with `Zeroize()`)
 - Randomized (CSPRNG): `MlKemKeyGen(params)`, `MlKemEncaps(params, ek)`, `MlKemDecaps(params, dk, ct)`
-- Deterministic / Internal (KAT & seed derivation): `MlKemKeyGenInternal(params, d, z)`, `MlKemEncapsInternal(params, ek, m)`, `MlKemDecapsInternal(params, dk, ct)`
+- Deterministic / Internal & zero-alloc `*Into`: `MlKemKeyGenInternal`, `MlKemKeyGenInternalInto`, `MlKemEncapsInternal`, `MlKemEncapsInternalInto`, `MlKemDecapsInternal`, `MlKemDecapsInternalInto`
 
 ### FIPS 204 (`src/mldsa.lin`)
 - `MlDsaParams`: `MlDsa44()`, `MlDsa65()`, `MlDsa87()`
-- `MlDsaKeyPair { pk, sk }`
-- High-level (with domain-separated context `ctx` of 0–255 bytes): `MlDsaKeyGen(params)`, `MlDsaSign(params, sk, msg, ctx)`, `MlDsaSignDeterministic(params, sk, msg, ctx)`, `MlDsaVerify(params, pk, msg, sig, ctx)`
+- `MlDsaKeyPair { pk, sk }` (with `Zeroize()`)
+- High-level (with domain-separated context `ctx` of 0–255 bytes): `MlDsaKeyGen(params)`, `MlDsaSign(params, sk, msg, ctx)`, `MlDsaSignDeterministic(params, sk, msg, ctx)`, `MlDsaVerify(params, pk, msg, sig, ctx)`, `MlDsaVerifySlice(params, pk, msg, sig, ctx)`
 - Internal (raw `M'`): `MlDsaBuildMPrime(msg, ctx)`, `MlDsaKeyGenInternal(params, xi)`, `MlDsaSignInternal(params, sk, mPrime, rnd)`, `MlDsaVerifyInternal(params, pk, mPrime, sig)`
 
 ## References
@@ -183,15 +183,21 @@ pub fun Main() -> I64 {
 
 ## Performance Baselines
 
-Historical baseline measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2 (aarch64-macos)` (deterministic internal/signing variants with fixed seeds, prior to the `0.2.1` Keccak unrolling, zero-copy pointer NTT/codec, division-free `Compress`/`Decompose`, and streaming ML-DSA verification optimizations):
+Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0-rc.1` (`lin bench --opt speed --samples 5 --time 300ms .`):
 
-| Benchmark | Median | B/op | allocs/op | Notes |
-| --- | --- | --- | --- | --- |
-| `BenchMlKem768KeyGen` | 2.4 ms | 205.6 KB | 514 | ML-KEM-768 key generation |
-| `BenchMlKem768Encaps` | 2.2 ms | 272.2 KB | 653 | ML-KEM-768 encapsulation |
-| `BenchMlKem768Decaps` | 3.5 ms | 381.1 KB | 904 | ML-KEM-768 decapsulation (with implicit rejection) |
-| `BenchMlDsa65Sign` | 22.9 ms | 3.4 MB | 7546 | ML-DSA-65 deterministic signing |
-| `BenchMlDsa65Verify` | 4.7 ms | 652.4 KB | 1412 | ML-DSA-65 verification |
+| Benchmark | `0.2.2` Baseline | `0.2.3` Optimized | Speedup | Allocs (`0.2.3`) |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchMlKem768KeyGen` | 135.6 us (4.2 KB / 4) | **98.2 us (34.8 MB/s)** | **1.38×** | 4.0 KB / 4 |
+| `BenchMlKem768KeyGenInto` | 135.6 us *(vs `KeyGen`)* | **97.3 us (35.1 MB/s)** | **1.39×** | **0 B / 0** |
+| `BenchMlKem768Encaps` | 151.2 us (1.6 KB / 5) | **110.0 us (9.7 MB/s)** | **1.37×** | 1.3 KB / 4 |
+| `BenchMlKem768EncapsInto` | 151.2 us *(vs `Encaps`)* | **109.9 us (9.7 MB/s)** | **1.38×** | **0 B / 0** |
+| `BenchMlKem768Decaps` | 199.0 us (0 B / 0) | **150.2 us (7.1 MB/s)** | **1.32×** | **0 B / 0** |
+| `BenchMlKem768DecapsInto` | 199.0 us *(vs `Decaps`)* | **149.8 us (7.1 MB/s)** | **1.33×** | **0 B / 0** |
+| `BenchMlDsa65Sign` | 1.6 ms (152.3 KB / 10) | **1.2 ms (2.8 MB/s)** | **1.33×** | 152.3 KB / 10 |
+| `BenchMlDsa65Verify` | 446.0 us (0 B / 0) | **347.9 us (9.2 MB/s)** | **1.28×** | **0 B / 0** |
+| `BenchSha3_256_1KB` | — | **8.5 us (115.0 MB/s)** | — | **0 B / 0** |
+
+*`0.2.3` optimizations: register-minimal ping-pong Keccak-f[1600] rounds with inline rotations (~1.8× faster permutation), lazy signed Montgomery NTT/InvNTT + fused `MlDsaNttToMontPtr` + lazy `MlDsaMulAccumMontLazyPtr`, `mem.Uninit` stack scratch buffers, 8×-unrolled volatile `ZeroizeI64Ptr`, and zero-alloc `*Into` / `MlDsaVerifySlice` APIs.*
 
 ## Known Limitations
 

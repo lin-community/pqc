@@ -60,6 +60,7 @@ pub struct PqcError {
 
 def PqcError {
 	/// Creates a new `PqcError` with the given `kind` and human-readable `message`.
+	@NoGC
 	pub fun New(kind: PqcErrorKind, message: String) -> PqcError {
 		PqcError{ kind: kind; message: message }
 	}

@@ -1,0 +1,65 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.OS != .Wasi && BuildTarget.ARCH != .Js)
+
+import std.testing
+
+@Test
+fun TestConcurrentPqcKemAndDsaRace(t: ^testing.Test) {
+	let p768 = MlKemParams.MlKem768()
+	let d = RepeatByte(0x19u8, 32)
+	let z = RepeatByte(0x2Au8, 32)
+	let m = RepeatByte(0x3Bu8, 32)
+	let kpKem = t.AssertOk(MlKemKeyGenInternal(p768, d, z))
+	let encKem = t.AssertOk(MlKemEncapsInternal(p768, kpKem.ek, m))
+
+	let p44 = MlDsaParams.MlDsa44()
+	let kpDsa = t.AssertOk(MlDsaKeyGenInternal(p44, RepeatByte(0x4Cu8, 32)))
+	let msg = StringToBytes("concurrent-pqc-verify")
+	let ctx = StringToBytes("race")
+	let sigDsa = t.AssertOk(MlDsaSignDeterministic(p44, kpDsa.sk, msg, ctx))
+
+	let tasks = List[Task[I64]].WithCapacity(4)
+	var worker: I64 = 0
+	for worker < 4 {
+		tasks.Push(spawn {
+			var okCount: I64 = 0
+			var iter: I64 = 0
+			for iter < 4 {
+				let ss: Array[U8, 32] = Array.Zero()
+				match MlKemDecapsInternalInto(p768, kpKem.dk.AsSlice(), encKem.ciphertext.AsSlice(), ss.AsSlice()) {
+					.Ok(_) => {
+						if EqualBytes(encKem.sharedSecret, ss.AsSlice().ToList()) {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				match MlDsaVerifySlice(p44, kpDsa.pk.AsSlice(), msg.AsSlice(), sigDsa.AsSlice(), ctx.AsSlice()) {
+					.Ok(valid) => {
+						if valid {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				let h: Array[U8, 32] = Array.Zero()
+				match Sha3_256Into(b"concurrent-sha3", h.AsSlice()) {
+					.Ok(_) => {
+						if h[0] != 0u8 || h[1] != 0u8 {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				iter += 1
+			}
+			okCount
+		})
+		worker += 1
+	}
+
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Equal(tasks[i].Join(), 12)
+		i += 1
+	}
+}

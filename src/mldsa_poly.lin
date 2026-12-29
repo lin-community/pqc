@@ -175,6 +175,22 @@ unsafe fun MlDsaPointwiseMontPtr(op: *I64, ap: *I64, bp: *I64) {
 	}
 }
 
+/// Fused pointwise multiply-accumulate via raw pointers with lazy Montgomery accumulation
+/// (zero modular addition per lane; caller reduces via `MlDsaInvNttPtr` or canonical pass).
+@NoGC
+unsafe fun MlDsaMulAccumMontLazyPtr(accp: *I64, ap: *I64, bp: *I64) {
+	// SAFETY: caller guarantees `accp`, `ap`, `bp` each point to 256 `I64` coefficients.
+	unsafe {
+		var i: I64 = 0
+		for i < 256 {
+			let p = ap[i] * bp[i]
+			let t = (p as U64 * MLDSA_QINV) as I32 as I64
+			accp[i] = accp[i] + ((p - t * MLDSA_Q) >> 32)
+			i += 1
+		}
+	}
+}
+
 /// Fused pointwise multiply-accumulate via raw pointers using a single Montgomery reduction per lane.
 @NoGC
 unsafe fun MlDsaMulAccumMontPtr(accp: *I64, ap: *I64, bp: *I64) {
@@ -216,7 +232,8 @@ fun MlDsaMulAccumMontArr(var acc: Array[I64, 256], a: Array[I64, 256], bMont: Ar
 	}
 }
 
-/// FIPS 204 Algorithm 41: In-place Forward NTT via raw pointer.
+/// FIPS 204 Algorithm 41: In-place Forward NTT via raw pointer using lazy Montgomery butterflies
+/// and a single final `reduce32` canonical pass (`|wp[i]| < 10q` -> `[0, q-1]`).
 @NoGC
 unsafe fun MlDsaNttPtr(wp: *I64) {
 	let zetas = MLDSA_ZETAS_MONT
@@ -234,15 +251,71 @@ unsafe fun MlDsaNttPtr(wp: *I64) {
 					var j = start
 					let end = start + length
 					for j < end {
-						let t = MlDsaMontReduce(wp[j + length] * zm)
+						let p = wp[j + length] * zm
+						let mt = (p as U64 * MLDSA_QINV) as I32 as I64
+						let t = (p - mt * MLDSA_Q) >> 32
 						let wj = wp[j]
-						wp[j + length] = MlDsaSubMod(wj, t)
-						wp[j] = MlDsaAddMod(wj, t)
+						wp[j] = wj + t
+						wp[j + length] = wj - t
 						j += 1
 					}
 					start += length << 1
 				}
 				length = length >> 1
+			}
+			// Canonicalize [-10q, 10q] -> [0, q-1] via Dilithium reduce32 (`q = 2^23 - 2^13 + 1`).
+			var i: I64 = 0
+			for i < 256 {
+				let x = wp[i]
+				let k = (x + 4194304) >> 23
+				var r = x - k * MLDSA_Q
+				r += (r >> 63) & MLDSA_Q
+				wp[i] = r
+				i += 1
+			}
+		}
+	}
+}
+
+/// Fused Forward NTT + Montgomery-domain conversion (`wp[i] * R mod q`) in one final pass.
+@NoGC
+unsafe fun MlDsaNttToMontPtr(wp: *I64) {
+	let zetas = MLDSA_ZETAS_MONT
+	fixed (zetas) {
+		// SAFETY: `zetas` has 256 static entries (`m` runs `1..255`); caller guarantees `wp` points to 256 `I64`s.
+		unsafe {
+			let zp = zetas.AsPtr()
+			var m: I64 = 0
+			var length: I64 = 128
+			for length >= 1 {
+				var start: I64 = 0
+				for start < 256 {
+					m += 1
+					let zm = zp[m]
+					var j = start
+					let end = start + length
+					for j < end {
+						let p = wp[j + length] * zm
+						let mt = (p as U64 * MLDSA_QINV) as I32 as I64
+						let t = (p - mt * MLDSA_Q) >> 32
+						let wj = wp[j]
+						wp[j] = wj + t
+						wp[j + length] = wj - t
+						j += 1
+					}
+					start += length << 1
+				}
+				length = length >> 1
+			}
+			// Fused canonicalization + Montgomery domain scaling (`x * R^2 * R^{-1} mod q`).
+			var i: I64 = 0
+			for i < 256 {
+				let p = wp[i] * MLDSA_R2
+				let mt = (p as U64 * MLDSA_QINV) as I32 as I64
+				var r = (p - mt * MLDSA_Q) >> 32
+				r += (r >> 63) & MLDSA_Q
+				wp[i] = r
+				i += 1
 			}
 		}
 	}
@@ -264,7 +337,9 @@ fun MlDsaNtt(src: List[I64]) -> List[I64] {
 	MlDsaArrToPoly(w)
 }
 
-/// FIPS 204 Algorithm 42: In-place Inverse NTT via raw pointer.
+/// FIPS 204 Algorithm 42: In-place Inverse NTT via raw pointer using lazy Montgomery butterflies.
+/// Accepts inputs with `|wp[i]| <= 16q` (including lazy-accumulated matrix-vector products) and
+/// outputs canonical `[0, q-1]`.
 @NoGC
 unsafe fun MlDsaInvNttPtr(wp: *I64) {
 	let zetas = MLDSA_ZETAS_MONT
@@ -284,18 +359,24 @@ unsafe fun MlDsaInvNttPtr(wp: *I64) {
 					for j < end {
 						let t = wp[j]
 						let wl = wp[j + length]
-						wp[j] = MlDsaAddMod(t, wl)
-						wp[j + length] = MlDsaMontReduce(MlDsaSubMod(wl, t) * zm)
+						wp[j] = t + wl
+						let p = (wl - t) * zm
+						let mt = (p as U64 * MLDSA_QINV) as I32 as I64
+						wp[j + length] = (p - mt * MLDSA_Q) >> 32
 						j += 1
 					}
 					start += length << 1
 				}
 				length = length << 1
 			}
-			// Multiply by 256^{-1} mod q via (256^{-1} * R) mod q = 16382
+			// Multiply by 256^{-1} mod q via (256^{-1} * R) mod q = 16382 and canonicalize to [0, q-1].
 			var i: I64 = 0
 			for i < 256 {
-				wp[i] = MlDsaMontReduce(wp[i] * 16382)
+				let p = wp[i] * 16382
+				let mt = (p as U64 * MLDSA_QINV) as I32 as I64
+				var r = (p - mt * MLDSA_Q) >> 32
+				r += (r >> 63) & MLDSA_Q
+				wp[i] = r
 				i += 1
 			}
 		}

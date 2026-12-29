@@ -1,5 +1,6 @@
 //! NIST FIPS 204: Module-Lattice-Based Digital Signature Algorithm (ML-DSA-44, ML-DSA-65, ML-DSA-87).
 
+import core.mem
 import std.rand
 
 /// Parameter set for NIST FIPS 204 ML-DSA.
@@ -200,7 +201,7 @@ pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair !
 			var j: I64 = 0
 			for j < params.l {
 				MlDsaRejNttPolyIntoPtr(rho, j as U8, i as U8, aijp)
-				MlDsaMulAccumMontPtr(accp, aijp, s1p + (j << 8))
+				MlDsaMulAccumMontLazyPtr(accp, aijp, s1p + (j << 8))
 				j += 1
 			}
 			MlDsaInvNttPtr(accp)
@@ -375,32 +376,23 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 					for yiIdx < l {
 						let yi = yBase + (yiIdx << 8)
 						let yhi = yHatBase + (yiIdx << 8)
-						var c: I64 = 0
-						for c < 256 {
-							yhi[c] = yi[c]
-							c += 1
-						}
-						MlDsaNttPtr(yhi)
-						MlDsaToMontPtr(yhi, yhi)
+						mem.Copy(yhi as *U8, yi as *U8, 2048)
+						MlDsaNttToMontPtr(yhi)
 						yiIdx += 1
 					}
 
 					var i: I64 = 0
 					for i < k {
 						let wi = wBase + (i << 8)
-						var c: I64 = 0
-						for c < 256 {
-							wi[c] = 0
-							c += 1
-						}
+						mem.Set(wi as *U8, 0u8, 2048)
 						let rowBase = ap + ((i * l) << 8)
 						var j: I64 = 0
 						for j < l {
-							MlDsaMulAccumMontPtr(wi, rowBase + (j << 8), yHatBase + (j << 8))
+							MlDsaMulAccumMontLazyPtr(wi, rowBase + (j << 8), yHatBase + (j << 8))
 							j += 1
 						}
 						MlDsaInvNttPtr(wi)
-						c = 0
+						var c: I64 = 0
 						for c < 256 {
 							tmpP[c] = MlDsaHighBits(params.gamma2, wi[c])
 							c += 1
@@ -415,14 +407,9 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 					cSp.AbsorbSlice(w1Sl)
 					cSp.SqueezeInto(cTildeSl)
 
-					var cIdx: I64 = 0
-					for cIdx < 256 {
-						cmP[cIdx] = 0
-						cIdx += 1
-					}
+					mem.Set(cmP as *U8, 0u8, 2048)
 					MlDsaSampleInBallIntoPtr(params.tau, cTildeSl, cmP)
-					MlDsaNttPtr(cmP)
-					MlDsaToMontPtr(cmP, cmP)
+					MlDsaNttToMontPtr(cmP)
 
 					// z = y + InvNTT(cHat * s1Hat)
 					var zOk = true
@@ -555,14 +542,19 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 	.Ok(sig)
 }
 
-/// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
-/// Zero heap allocations: streams `A_hat` and `t1` row-by-row directly on the stack.
-pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8], sig: List[U8]) -> Bool {
-	if pk.Len() != params.pkSize || sig.Len() != params.sigSize {
+/// Internal zero-alloc ML-DSA verification operating on raw slices with streaming domain prefix.
+@NoGC
+fun MlDsaVerifyCoreSlice(
+	params: MlDsaParams,
+	pkSl: Slice[U8],
+	sigSl: Slice[U8],
+	useDomainPrefix: Bool,
+	ctxSl: Slice[U8],
+	msgSl: Slice[U8],
+) -> Bool {
+	if pkSl.Len() != params.pkSize || sigSl.Len() != params.sigSize {
 		return false
 	}
-	let pkSl = pk.AsSlice()
-	let sigSl = sig.AsSlice()
 	let rho = pkSl[0..32]
 	let cTildeSl = sigSl[0..params.lambdaBytes]
 
@@ -572,16 +564,21 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 	let zBound = params.gamma1 - params.beta
 
 	// All FIPS 204 parameter sets have l <= 7, k <= 8.
-	let zHatMont: Array[I64, 1792] = Array.Zero()
+	// SAFETY: POD stack array; `zHatMont[0..l*256]` is fully overwritten by `MlDsaBitUnpackModQIntoPtr` before read.
+	let zHatMont: Array[I64, 1792] = unsafe mem.Uninit[Array[I64, 1792]]()
 	let hBytes: Array[U8, 2048] = Array.Zero()
 	let cHatMont: Array[I64, 256] = Array.Zero()
-	let accBuf: Array[I64, 256] = Array.Zero()
-	let aijBuf: Array[I64, 256] = Array.Zero()
-	let t1Buf: Array[I64, 256] = Array.Zero()
+	// SAFETY: POD stack array zeroed per row via `mem.Set` before accumulation.
+	let accBuf: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully overwritten by `MlDsaRejNttPolyIntoPtr` before read.
+	let aijBuf: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
+	// SAFETY: POD stack array fully overwritten by `MlDsaUnpackBitsIntoPtr` before read.
+	let t1Buf: Array[I64, 256] = unsafe mem.Uninit[Array[I64, 256]]()
 
 	let w1Stride = 32 * params.w1Bits
 	let w1BytesLen = k * w1Stride
-	let w1Buf: Array[U8, 1024] = Array.Zero()
+	// SAFETY: POD stack array; `w1Buf[0..w1BytesLen]` is fully written by `MlDsaPackBitsPtr` before read.
+	let w1Buf: Array[U8, 1024] = unsafe mem.Uninit[Array[U8, 1024]]()
 	let w1Sl = w1Buf.AsSlice()[0..w1BytesLen]
 
 	// SAFETY: `l <= 7`, `k <= 8`; all working buffers are fixed stack arrays; slice lengths validated above.
@@ -601,8 +598,7 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 			if MlDsaPolyInfNormPtr(p) >= zBound {
 				return false
 			}
-			MlDsaNttPtr(p)
-			MlDsaToMontPtr(p, p)
+			MlDsaNttToMontPtr(p)
 			sigOff += zPolyBytes
 			zi += 1
 		}
@@ -611,24 +607,19 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 		}
 
 		MlDsaSampleInBallIntoPtr(params.tau, cTildeSl, cmP)
-		MlDsaNttPtr(cmP)
-		MlDsaToMontPtr(cmP, cmP)
+		MlDsaNttToMontPtr(cmP)
 
 		var i: I64 = 0
 		for i < k {
-			var c: I64 = 0
-			for c < 256 {
-				accp[c] = 0
-				c += 1
-			}
+			mem.Set(accp as *U8, 0u8, 2048)
 			var j: I64 = 0
 			for j < l {
 				MlDsaRejNttPolyIntoPtr(rho, j as U8, i as U8, aijp)
-				MlDsaMulAccumMontPtr(accp, aijp, zp + (j << 8))
+				MlDsaMulAccumMontLazyPtr(accp, aijp, zp + (j << 8))
 				j += 1
 			}
 			MlDsaUnpackBitsIntoPtr(10, pkSl, 32 + 320 * i, t1p)
-			c = 0
+			var c: I64 = 0
 			for c < 256 {
 				t1p[c] = t1p[c] << 13
 				c += 1
@@ -637,7 +628,7 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 			MlDsaPointwiseMontPtr(t1p, t1p, cmP)
 			c = 0
 			for c < 256 {
-				accp[c] = MlDsaSubMod(accp[c], t1p[c])
+				accp[c] = accp[c] - t1p[c]
 				c += 1
 			}
 			MlDsaInvNttPtr(accp)
@@ -659,7 +650,12 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 
 	var muSp = KeccakSponge.NewShake256()
 	muSp.AbsorbSlice(tr.AsSlice())
-	muSp.Absorb(mPrime)
+	if useDomainPrefix {
+		muSp.AbsorbByte(0u8)
+		muSp.AbsorbByte(ctxSl.Len() as U8)
+		muSp.AbsorbSlice(ctxSl)
+	}
+	muSp.AbsorbSlice(msgSl)
 	let mu: Array[U8, 64] = Array.Zero()
 	muSp.SqueezeInto(mu.AsSlice())
 
@@ -676,6 +672,27 @@ pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8],
 		kIdx += 1
 	}
 	diff == 0u8
+}
+
+/// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig).
+/// Zero heap allocations: streams `A_hat` and `t1` row-by-row directly on the stack.
+pub fun MlDsaVerifyInternal(params: MlDsaParams, pk: List[U8], mPrime: List[U8], sig: List[U8]) -> Bool {
+	MlDsaVerifyCoreSlice(params, pk.AsSlice(), sig.AsSlice(), false, b"", mPrime.AsSlice())
+}
+
+/// FIPS 204 Algorithm 3: Zero-allocation ML-DSA.Verify(pk, M, sig, ctx) operating on raw slices.
+@NoGC
+pub fun MlDsaVerifySlice(
+	params: MlDsaParams,
+	pk: Slice[U8],
+	msg: Slice[U8],
+	sig: Slice[U8],
+	ctx: Slice[U8],
+) -> Bool ! PqcError {
+	if ctx.Len() > 255 {
+		return .Err(PqcError.New(.LimitExceeded, "mldsa: context length exceeds 255 bytes"))
+	}
+	.Ok(MlDsaVerifyCoreSlice(params, pk, sig, true, ctx, msg))
 }
 
 /// FIPS 204 Algorithm 1: Randomized ML-DSA.KeyGen using the OS CSPRNG (`std.rand`).
@@ -712,6 +729,5 @@ pub fun MlDsaSignDeterministic(params: MlDsaParams, sk: List[U8], msg: List[U8],
 
 /// FIPS 204 Algorithm 3: ML-DSA.Verify(pk, M, sig, ctx).
 pub fun MlDsaVerify(params: MlDsaParams, pk: List[U8], msg: List[U8], sig: List[U8], ctx: List[U8]) -> Bool ! PqcError {
-	let mPrime = try MlDsaBuildMPrime(msg, ctx)
-	.Ok(MlDsaVerifyInternal(params, pk, mPrime, sig))
+	MlDsaVerifySlice(params, pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), ctx.AsSlice())
 }

@@ -109,3 +109,70 @@ fun BenchMlDsa65Verify(b: ^testing.Bench) {
 		}
 	}
 }
+
+@Bench
+fun BenchSha3_256_1KB(b: ^testing.Bench) {
+	let data = BenchSeedBytes(3, 1024)
+	let sl = data.AsSlice()
+	let out: Array[U8, 32] = Array.Zero()
+	b.SetBytes(1024)
+	b.Iter { =>
+		_ = Sha3_256Into(sl, out.AsSlice())
+		b.Keep(out[0])
+	}
+}
+
+@Bench
+fun BenchMlKem768KeyGenInto(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	let ek: Array[U8, 1184] = Array.Zero()
+	let dk: Array[U8, 2400] = Array.Zero()
+	b.SetBytes(params.ekSize + params.dkSize)
+	b.Iter { =>
+		_ = MlKemKeyGenInternalInto(params, d.AsSlice(), z.AsSlice(), ek.AsSlice(), dk.AsSlice())
+		b.Keep(ek[0])
+	}
+}
+
+@Bench
+fun BenchMlKem768EncapsInto(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	let m = BenchSeedBytes(65, 32)
+	let kp = match MlKemKeyGenInternal(params, d, z) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemKeyGenInternal failed: " + e.ToString())
+	}
+	let ct: Array[U8, 1088] = Array.Zero()
+	let ss: Array[U8, 32] = Array.Zero()
+	b.SetBytes(params.ctSize + 32)
+	b.Iter { =>
+		_ = MlKemEncapsInternalInto(params, kp.ek.AsSlice(), m.AsSlice(), ct.AsSlice(), ss.AsSlice())
+		b.Keep(ss[0])
+	}
+}
+
+@Bench
+fun BenchMlKem768DecapsInto(b: ^testing.Bench) {
+	let params = MlKemParams.MlKem768()
+	let d = BenchSeedBytes(1, 32)
+	let z = BenchSeedBytes(33, 32)
+	let m = BenchSeedBytes(65, 32)
+	let kp = match MlKemKeyGenInternal(params, d, z) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemKeyGenInternal failed: " + e.ToString())
+	}
+	let enc = match MlKemEncapsInternal(params, kp.ek, m) {
+		.Ok(v) => v
+		.Err(e) => panic ("pqc bench: MlKemEncapsInternal failed: " + e.ToString())
+	}
+	let ss: Array[U8, 32] = Array.Zero()
+	b.SetBytes(params.ctSize + 32)
+	b.Iter { =>
+		_ = MlKemDecapsInternalInto(params, kp.dk.AsSlice(), enc.ciphertext.AsSlice(), ss.AsSlice())
+		b.Keep(ss[0])
+	}
+}

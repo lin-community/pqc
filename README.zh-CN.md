@@ -156,19 +156,19 @@ pub fun Main() -> I64 {
 - `ConstantTimeSelect(selectA: Bool, a: List[U8], b: List[U8]) -> List[U8]` — 常数时间条件字节选择
 
 ### FIPS 202 (`src/sha3.lin`)
-- `KeccakSponge`：`New(rate, delim)`、`NewSha3_256()`、`NewSha3_512()`、`NewShake128()`、`NewShake256()`、`Absorb(data)`、`AbsorbByte(b)`、`Finalize()`、`Squeeze(outLen)`、`SqueezeByte()`
-- 一次性函数：`Sha3_256`、`Sha3_256Hex`、`Sha3_512`、`Sha3_512Hex`、`Shake128`、`Shake128Hex`、`Shake256`、`Shake256Hex`
+- `KeccakSponge`：`New(rate, delim)`、`NewSha3_256()`、`NewSha3_512()`、`NewShake128()`、`NewShake256()`、`Absorb(data)`、`AbsorbSlice(data)`、`AbsorbByte(b)`、`Finalize()`、`Squeeze(outLen)`、`SqueezeInto(out)`、`SqueezeByte()`、`Zeroize()`
+- 一次性与零分配 `*Into` 接口：`Sha3_256`、`Sha3_256Into`、`Sha3_256Hex`、`Sha3_512`、`Sha3_512Into`、`Sha3_512Hex`、`Shake128`、`Shake128Into`、`Shake128Hex`、`Shake256`、`Shake256Into`、`Shake256Hex`
 
 ### FIPS 203 (`src/mlkem.lin`)
 - `MlKemParams`：`MlKem512()`、`MlKem768()`、`MlKem1024()`
-- `MlKemKeyPair { ek, dk }`、`MlKemEncapsResult { sharedSecret, ciphertext }`
+- `MlKemKeyPair { ek, dk }`、`MlKemEncapsResult { sharedSecret, ciphertext }`（支持 `Zeroize()`）
 - 随机接口（CSPRNG）：`MlKemKeyGen(params)`、`MlKemEncaps(params, ek)`、`MlKemDecaps(params, dk, ct)`
-- 确定性 / 内部接口（KAT 与种子派生）：`MlKemKeyGenInternal(params, d, z)`、`MlKemEncapsInternal(params, ek, m)`、`MlKemDecapsInternal(params, dk, ct)`
+- 确定性 / 内部与零分配 `*Into` 接口：`MlKemKeyGenInternal`、`MlKemKeyGenInternalInto`、`MlKemEncapsInternal`、`MlKemEncapsInternalInto`、`MlKemDecapsInternal`、`MlKemDecapsInternalInto`
 
 ### FIPS 204 (`src/mldsa.lin`)
 - `MlDsaParams`：`MlDsa44()`、`MlDsa65()`、`MlDsa87()`
-- `MlDsaKeyPair { pk, sk }`
-- 高层接口（支持 0–255 字节域分离上下文 `ctx`）：`MlDsaKeyGen(params)`、`MlDsaSign(params, sk, msg, ctx)`、`MlDsaSignDeterministic(params, sk, msg, ctx)`、`MlDsaVerify(params, pk, msg, sig, ctx)`
+- `MlDsaKeyPair { pk, sk }`（支持 `Zeroize()`）
+- 高层接口（支持 0–255 字节域分离上下文 `ctx`）：`MlDsaKeyGen(params)`、`MlDsaSign(params, sk, msg, ctx)`、`MlDsaSignDeterministic(params, sk, msg, ctx)`、`MlDsaVerify(params, pk, msg, sig, ctx)`、`MlDsaVerifySlice(params, pk, msg, sig, ctx)`
 - 内部接口（原始 `M'`）：`MlDsaBuildMPrime(msg, ctx)`、`MlDsaKeyGenInternal(params, xi)`、`MlDsaSignInternal(params, sk, mPrime, rnd)`、`MlDsaVerifyInternal(params, pk, mPrime, sig)`
 
 ## 参考标准
@@ -179,15 +179,21 @@ pub fun Main() -> I64 {
 
 ## 性能基线
 
-历史基线，在 `lin 0.20.2 (aarch64-macos)` 上执行 `lin bench . --samples 5 --time 200ms` 实测（固定种子的确定性内部/签名路径，早于 `0.2.1` Keccak 展开、零拷贝指针 NTT/编解码、无除法 `Compress`/`Decompose` 与流式 ML-DSA 验签优化）：
+在 Apple Silicon（`aarch64-macos`）上使用官方 `Lin 0.22.0-rc.1`（`lin bench --opt speed --samples 5 --time 300ms .`）实测：
 
-| 基准用例 | 中位数 | B/op | allocs/op | 说明 |
-| --- | --- | --- | --- | --- |
-| `BenchMlKem768KeyGen` | 2.4 ms | 205.6 KB | 514 | ML-KEM-768 密钥生成 |
-| `BenchMlKem768Encaps` | 2.2 ms | 272.2 KB | 653 | ML-KEM-768 封装 |
-| `BenchMlKem768Decaps` | 3.5 ms | 381.1 KB | 904 | ML-KEM-768 解封装（含隐式拒绝） |
-| `BenchMlDsa65Sign` | 22.9 ms | 3.4 MB | 7546 | ML-DSA-65 确定性签名 |
-| `BenchMlDsa65Verify` | 4.7 ms | 652.4 KB | 1412 | ML-DSA-65 验签 |
+| 基准用例 | `0.2.2` 基线 | `0.2.3` 优化后 | 加速比 | 分配（`0.2.3`） |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchMlKem768KeyGen` | 135.6 us (4.2 KB / 4) | **98.2 us (34.8 MB/s)** | **1.38×** | 4.0 KB / 4 |
+| `BenchMlKem768KeyGenInto` | 135.6 us *（对比 `KeyGen`）* | **97.3 us (35.1 MB/s)** | **1.39×** | **0 B / 0** |
+| `BenchMlKem768Encaps` | 151.2 us (1.6 KB / 5) | **110.0 us (9.7 MB/s)** | **1.37×** | 1.3 KB / 4 |
+| `BenchMlKem768EncapsInto` | 151.2 us *（对比 `Encaps`）* | **109.9 us (9.7 MB/s)** | **1.38×** | **0 B / 0** |
+| `BenchMlKem768Decaps` | 199.0 us (0 B / 0) | **150.2 us (7.1 MB/s)** | **1.32×** | **0 B / 0** |
+| `BenchMlKem768DecapsInto` | 199.0 us *（对比 `Decaps`）* | **149.8 us (7.1 MB/s)** | **1.33×** | **0 B / 0** |
+| `BenchMlDsa65Sign` | 1.6 ms (152.3 KB / 10) | **1.2 ms (2.8 MB/s)** | **1.33×** | 152.3 KB / 10 |
+| `BenchMlDsa65Verify` | 446.0 us (0 B / 0) | **347.9 us (9.2 MB/s)** | **1.28×** | **0 B / 0** |
+| `BenchSha3_256_1KB` | — | **8.5 us (115.0 MB/s)** | — | **0 B / 0** |
+
+*`0.2.3` 优化：寄存器极简乒乓 Keccak-f[1600]（内联旋转，置换提速约 1.8×）、延迟有符号 Montgomery NTT/InvNTT + 融合 `MlDsaNttToMontPtr` 与延迟累加 `MlDsaMulAccumMontLazyPtr`、`mem.Uninit` 栈缓冲、8× 展开 volatile 清零，以及零分配 `*Into` / `MlDsaVerifySlice` API。*
 
 ## 已知限制
 

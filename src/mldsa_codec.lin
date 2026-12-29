@@ -1,5 +1,7 @@
 //! NIST FIPS 204 ML-DSA fast byte-packed bit coding, hint coding, block-buffered sampling, and serialization.
 
+import core.mem
+
 /// Packs 256 unsigned `bits`-bit integers from raw pointer `vp` directly into `dst[dstOff..dstOff + 32*bits]`.
 /// Specialized byte-packed fast paths cover all FIPS 204 widths (3, 4, 6, 10, 13, 18, 20).
 @NoGC
@@ -439,7 +441,8 @@ unsafe fun MlDsaRejNttPolyIntoPtr(rho: Slice[U8], s: U8, r: U8, ap: *I64) {
 	sp.AbsorbByte(r)
 	sp.Finalize()
 
-	var buf: Array[U8, 168] = Array.Zero()
+	// SAFETY: POD 168-byte stack buffer fully overwritten by `SqueezeBlock168` before read.
+	var buf: Array[U8, 168] = unsafe mem.Uninit[Array[U8, 168]]()
 	var n: I64 = 0
 	// SAFETY: caller guarantees `ap` points to 256 writable `I64`s; `buf` has 168 bytes (56 triplets per block).
 	unsafe {
@@ -528,6 +531,7 @@ unsafe fun UninitI64s(n: I64) -> List[I64] {
 
 /// FIPS 204 Algorithm 32: ExpandA(rho) into a single flat `List[I64]` (`k * l * 256` elements).
 fun MlDsaExpandAFlatI64(params: MlDsaParams, rho: Slice[U8]) -> List[I64] {
+	// SAFETY: POD `I64` list; the nested loop immediately below writes every element `0..k*l*256` before return.
 	let mat = unsafe UninitI64s(params.k * params.l * 256)
 	fixed (mat) {
 		// SAFETY: `mat` is pinned by `fixed` with `k * l * 256` elements; loop overwrites every single element.
@@ -551,7 +555,8 @@ fun MlDsaExpandAFlatI64(params: MlDsaParams, rho: Slice[U8]) -> List[I64] {
 @NoGC
 unsafe fun MlDsaExpandMaskIntoPtr(params: MlDsaParams, rhoDoublePrime: Slice[U8], mu: I64, yp: *I64) {
 	let outLen = 32 * params.gamma1Bits
-	let buf: Array[U8, 640] = Array.Zero()
+	// SAFETY: POD 640-byte stack buffer; `buf[0..outLen]` is fully overwritten by `SqueezeInto` before read.
+	let buf: Array[U8, 640] = unsafe mem.Uninit[Array[U8, 640]]()
 	let bufSl = buf.AsSlice()[0..outLen]
 	var r: I64 = 0
 	for r < params.l {
@@ -597,6 +602,7 @@ fun MlDsaSigDecodeArr(params: MlDsaParams, sig: List[U8]) -> MlDsaDecodedSig ! P
 		i += 1
 	}
 	let hBytes: Array[U8, 2048] = Array.Zero()
+	// SAFETY: `hBytes` is a fixed 2048-byte stack array (`k <= 8` -> `<= 2048` entries) and `sigSl` length was validated above.
 	let ok = unsafe MlDsaHintBitUnpackIntoU8Ptr(params, sigSl, off, hBytes.AsPtr())
 	if !ok {
 		return .Err(PqcError.New(.InvalidSignature, "mldsa: invalid hint encoding"))

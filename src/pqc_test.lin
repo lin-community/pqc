@@ -1300,3 +1300,82 @@ fun TestMlKemImplicitRejectionSweepHybridX25519MlKem768AndZeroize(t: ^testing.Te
 		li += 1
 	}
 }
+
+@Test
+fun TestZeroAllocIntoApisAndMlDsaVerifySlice(t: ^testing.Test) {
+	// 1. SHA3-256Into / SHA3-512Into / SHAKE128Into / SHAKE256Into parity + error checks
+	let payload = b"fips-202-zero-alloc-streaming-test-vector-0123456789"
+	let payloadList = StringToBytes("fips-202-zero-alloc-streaming-test-vector-0123456789")
+	let out32: Array[U8, 32] = Array.Zero()
+	let out64: Array[U8, 64] = Array.Zero()
+	let wrong16: Array[U8, 16] = Array.Zero()
+	t.Equal(t.AssertErr(Sha3_256Into(payload, wrong16.AsSlice())).kind, .InvalidInput)
+	t.Equal(t.AssertErr(Sha3_512Into(payload, wrong16.AsSlice())).kind, .InvalidInput)
+	t.AssertOk(Sha3_256Into(payload, out32.AsSlice()))
+	t.Assert(EqualBytes(Sha3_256(payloadList), out32.AsSlice().ToList()))
+	t.AssertOk(Sha3_512Into(payload, out64.AsSlice()))
+	t.Assert(EqualBytes(Sha3_512(payloadList), out64.AsSlice().ToList()))
+
+	let xof128: Array[U8, 96] = Array.Zero()
+	let xof256: Array[U8, 96] = Array.Zero()
+	Shake128Into(payload, xof128.AsSlice())
+	Shake256Into(payload, xof256.AsSlice())
+	t.Assert(EqualBytes(Shake128(payloadList, 96), xof128.AsSlice().ToList()))
+	t.Assert(EqualBytes(Shake256(payloadList, 96), xof256.AsSlice().ToList()))
+
+	// 2. ML-KEM-768 KeyGenInternalInto / EncapsInternalInto / DecapsInternalInto parity + error checks
+	let p768 = MlKemParams.MlKem768()
+	let d = RepeatByte(0x11u8, 32)
+	let z = RepeatByte(0x22u8, 32)
+	let m = RepeatByte(0x33u8, 32)
+	let kpRef = t.AssertOk(MlKemKeyGenInternal(p768, d, z))
+	let encRef = t.AssertOk(MlKemEncapsInternal(p768, kpRef.ek, m))
+	let ssRef = t.AssertOk(MlKemDecapsInternal(p768, kpRef.dk, encRef.ciphertext))
+
+	let ekBuf: Array[U8, 1184] = Array.Zero()
+	let dkBuf: Array[U8, 2400] = Array.Zero()
+	let ctBuf: Array[U8, 1088] = Array.Zero()
+	let ssEncBuf: Array[U8, 32] = Array.Zero()
+	let ssDecBuf: Array[U8, 32] = Array.Zero()
+
+	t.AssertOk(MlKemKeyGenInternalInto(p768, d.AsSlice(), z.AsSlice(), ekBuf.AsSlice(), dkBuf.AsSlice()))
+	t.Assert(EqualBytes(kpRef.ek, ekBuf.AsSlice().ToList()))
+	t.Assert(EqualBytes(kpRef.dk, dkBuf.AsSlice().ToList()))
+
+	t.AssertOk(MlKemEncapsInternalInto(p768, ekBuf.AsSlice(), m.AsSlice(), ctBuf.AsSlice(), ssEncBuf.AsSlice()))
+	t.Assert(EqualBytes(encRef.ciphertext, ctBuf.AsSlice().ToList()))
+	t.Assert(EqualBytes(encRef.sharedSecret, ssEncBuf.AsSlice().ToList()))
+
+	t.AssertOk(MlKemDecapsInternalInto(p768, dkBuf.AsSlice(), ctBuf.AsSlice(), ssDecBuf.AsSlice()))
+	t.Assert(EqualBytes(ssRef, ssDecBuf.AsSlice().ToList()))
+
+	// Mismatched output buffer lengths rejected cleanly
+	t.Equal(
+		t.AssertErr(MlKemKeyGenInternalInto(p768, d.AsSlice(), z.AsSlice(), wrong16.AsSlice(), dkBuf.AsSlice())).kind,
+		.InvalidInput,
+	)
+	t.Equal(
+		t.AssertErr(MlKemEncapsInternalInto(p768, ekBuf.AsSlice(), m.AsSlice(), ctBuf.AsSlice(), wrong16.AsSlice())).kind,
+		.InvalidInput,
+	)
+	t.Equal(
+		t.AssertErr(MlKemDecapsInternalInto(p768, dkBuf.AsSlice(), ctBuf.AsSlice(), wrong16.AsSlice())).kind,
+		.InvalidInput,
+	)
+
+	// 3. MlDsaVerifySlice parity (valid, tampered msg, wrong ctx, >255B ctx rejected as LimitExceeded)
+	let p65 = MlDsaParams.MlDsa65()
+	let xi = RepeatByte(0x44u8, 32)
+	let dsaKp = t.AssertOk(MlDsaKeyGenInternal(p65, xi))
+	let msg = StringToBytes("ml-dsa-65 zero-alloc verify slice message")
+	let ctx = StringToBytes("ctx-v1")
+	let sig = t.AssertOk(MlDsaSignDeterministic(p65, dsaKp.sk, msg, ctx))
+	t.Assert(t.AssertOk(MlDsaVerifySlice(p65, dsaKp.pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), ctx.AsSlice())))
+	t.Assert(!t.AssertOk(MlDsaVerifySlice(p65, dsaKp.pk.AsSlice(), b"tampered", sig.AsSlice(), ctx.AsSlice())))
+	t.Assert(!t.AssertOk(MlDsaVerifySlice(p65, dsaKp.pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), b"ctx-v2")))
+	let hugeCtx = RepeatByte(0x55u8, 256)
+	t.Equal(
+		t.AssertErr(MlDsaVerifySlice(p65, dsaKp.pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), hugeCtx.AsSlice())).kind,
+		.LimitExceeded,
+	)
+}
