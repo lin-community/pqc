@@ -1156,3 +1156,147 @@ fun TestDivisionFreeCompressDecomposeAndBitPackParity(t: ^testing.Test) {
 		}
 	}
 }
+
+@Test
+fun TestMlKemImplicitRejectionSweepHybridX25519MlKem768AndZeroize(t: ^testing.Test) {
+	// 1. ML-KEM-768 1-bit ciphertext tamper sweep: MUST ALWAYS succeed cleanly with
+	// deterministic implicit rejection K_bar == SHAKE256(z || ct_bad, 32) != original ss!
+	let p768 = MlKemParams.MlKem768()
+	let d = SeqBytes(0x00, 32)
+	let z = SeqBytes(0x20, 32)
+	let m = SeqBytes(0x40, 32)
+	let kp = t.AssertOk(MlKemKeyGenInternal(p768, d, z))
+	let enc = t.AssertOk(MlKemEncapsInternal(p768, kp.ek, m))
+
+	let flipPositions: List[I64] = [0, 1, 319, 320, 959, 960, 1087]
+	var prevRej: List[U8] = []
+	for pos in flipPositions {
+		let badCt = SliceBytes(enc.ciphertext, 0, enc.ciphertext.Len())
+		badCt.Set(pos, badCt[pos] ^ 0x01u8)
+		let rej1 = t.AssertOk(MlKemDecapsInternal(p768, kp.dk, badCt))
+		let rej2 = t.AssertOk(MlKemDecapsInternal(p768, kp.dk, badCt))
+		t.Equal(rej1.Len(), 32)
+		t.Assert(EqualBytes(rej1, rej2), "implicit rejection must be deterministic")
+		t.Assert(!EqualBytes(rej1, enc.sharedSecret), "tampered ct must not yield original shared secret")
+		// Verify exact FIPS 203 implicit rejection formula: J(z || badCt) = SHAKE256(z || badCt, 32)
+		let expectedRej = Shake256(ConcatBytes(z, badCt), 32)
+		t.Assert(EqualBytes(rej1, expectedRej), "implicit rejection must equal SHAKE256(z || ct_bad, 32)")
+		if prevRej.Len() == 32 {
+			t.Assert(!EqualBytes(rej1, prevRej), "distinct bit flips must yield distinct rejection keys")
+		}
+		prevRej = rej1
+	}
+
+	// 2. Malformed key/ciphertext/signature length rejection across ML-KEM & ML-DSA
+	for ps in [MlKemParams.MlKem512(), MlKemParams.MlKem768(), MlKemParams.MlKem1024()] {
+		t.Equal(t.AssertErr(MlKemEncaps(ps, ZeroBytes(ps.ekSize - 1))).kind, .InvalidKey)
+		t.Equal(t.AssertErr(MlKemEncaps(ps, ZeroBytes(ps.ekSize + 1))).kind, .InvalidKey)
+		t.Equal(t.AssertErr(MlKemDecaps(ps, ZeroBytes(ps.dkSize - 1), ZeroBytes(ps.ctSize))).kind, .InvalidKey)
+		t.Equal(t.AssertErr(MlKemDecaps(ps, ZeroBytes(ps.dkSize), ZeroBytes(ps.ctSize - 1))).kind, .InvalidCiphertext)
+		t.Equal(t.AssertErr(MlKemDecaps(ps, ZeroBytes(ps.dkSize), ZeroBytes(ps.ctSize + 1))).kind, .InvalidCiphertext)
+	}
+	for ds in [MlDsaParams.MlDsa44(), MlDsaParams.MlDsa65(), MlDsaParams.MlDsa87()] {
+		t.Equal(
+			t.AssertErr(MlDsaSignDeterministic(ds, ZeroBytes(ds.skSize - 1), b"msg".ToList(), [])).kind,
+			.InvalidKey,
+		)
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, ZeroBytes(ds.pkSize - 1), b"msg".ToList(), ZeroBytes(ds.sigSize), [])))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, ZeroBytes(ds.pkSize), b"msg".ToList(), ZeroBytes(ds.sigSize - 1), [])))
+	}
+
+	// 3. Deterministic X25519MLKEM768 cross-verified against FIPS 203 ML-KEM-768 KAT + RFC 7748 X25519 KAT
+	let aliceXPriv = t.AssertOk(HexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+	let bobXPriv = t.AssertOk(HexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+	let hybridKp = t.AssertOk(X25519MlKem768KeyGenInternal(d, z, aliceXPriv))
+	t.Equal(hybridKp.ek.Len(), X25519_MLKEM768_EK_SIZE)
+	t.Equal(hybridKp.dk.Len(), X25519_MLKEM768_DK_SIZE)
+	t.Equal(
+		BytesToHex(SliceBytes(hybridKp.ek, 1184, 1216)),
+		"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+	)
+
+	let hybridEnc = t.AssertOk(X25519MlKem768EncapsInternal(hybridKp.ek, m, bobXPriv))
+	t.Equal(hybridEnc.ciphertext.Len(), X25519_MLKEM768_CT_SIZE)
+	t.Equal(hybridEnc.sharedSecret.Len(), X25519_MLKEM768_SS_SIZE)
+	t.Equal(
+		BytesToHex(SliceBytes(hybridEnc.ciphertext, 1088, 1120)),
+		"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+	)
+	let expectedHybridSs = "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea14a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+	t.Equal(BytesToHex(hybridEnc.sharedSecret), expectedHybridSs)
+
+	let hybridDec = t.AssertOk(X25519MlKem768Decaps(hybridKp.dk, hybridEnc.ciphertext))
+	t.Equal(BytesToHex(hybridDec), expectedHybridSs)
+
+	// 1-bit tamper in ML-KEM-768 half of hybrid ciphertext -> implicit rejection (first 32B changes, X25519 half intact)
+	let badHybridCtKem = SliceBytes(hybridEnc.ciphertext, 0, hybridEnc.ciphertext.Len())
+	badHybridCtKem.Set(0, badHybridCtKem[0] ^ 0x01u8)
+	let hybridRejKem = t.AssertOk(X25519MlKem768Decaps(hybridKp.dk, badHybridCtKem))
+	t.Equal(hybridRejKem.Len(), 64)
+	t.Assert(!EqualBytes(hybridRejKem, hybridEnc.sharedSecret), "hybrid ML-KEM ct tamper must change shared secret")
+	t.Equal(
+		BytesToHex(SliceBytes(hybridRejKem, 0, 32)),
+		"dcfc80c6db46ff7028e3a4398651c063ae7a42c107a6dc8cb07141861698ab92",
+	)
+
+	// 1-bit tamper in X25519 half of hybrid ciphertext -> second 32B changes
+	let badHybridCtX = SliceBytes(hybridEnc.ciphertext, 0, hybridEnc.ciphertext.Len())
+	badHybridCtX.Set(1088, badHybridCtX[1088] ^ 0x01u8)
+	let hybridRejX = t.AssertOk(X25519MlKem768Decaps(hybridKp.dk, badHybridCtX))
+	t.Assert(!EqualBytes(hybridRejX, hybridEnc.sharedSecret), "hybrid X25519 ct tamper must change shared secret")
+
+	// Low-order all-zero X25519 peer key in ek / ct MUST be rejected (RFC 7748 §6.1)
+	let badZeroEk = SliceBytes(hybridKp.ek, 0, hybridKp.ek.Len())
+	var zi: I64 = 1184
+	for zi < 1216 {
+		badZeroEk.Set(zi, 0u8)
+		zi += 1
+	}
+	t.Equal(t.AssertErr(X25519MlKem768Encaps(badZeroEk)).kind, .InvalidKey)
+
+	let badZeroCt = SliceBytes(hybridEnc.ciphertext, 0, hybridEnc.ciphertext.Len())
+	var ci: I64 = 1088
+	for ci < 1120 {
+		badZeroCt.Set(ci, 0u8)
+		ci += 1
+	}
+	t.Equal(t.AssertErr(X25519MlKem768Decaps(hybridKp.dk, badZeroCt)).kind, .InvalidCiphertext)
+
+	// Malformed hybrid lengths rejected cleanly
+	t.Equal(t.AssertErr(X25519MlKem768Encaps(ZeroBytes(1215))).kind, .InvalidKey)
+	t.Equal(t.AssertErr(X25519MlKem768Decaps(ZeroBytes(2431), hybridEnc.ciphertext)).kind, .InvalidKey)
+	t.Equal(t.AssertErr(X25519MlKem768Decaps(hybridKp.dk, ZeroBytes(1119))).kind, .InvalidCiphertext)
+
+	// Randomized X25519MLKEM768 round-trip
+	let randHKp = t.AssertOk(X25519MlKem768KeyGen())
+	let randHEnc = t.AssertOk(X25519MlKem768Encaps(randHKp.ek))
+	let randHDec = t.AssertOk(X25519MlKem768Decaps(randHKp.dk, randHEnc.ciphertext))
+	t.Assert(EqualBytes(randHEnc.sharedSecret, randHDec), "randomized X25519MLKEM768 round-trip failed")
+
+	// 4. Secret Zeroize verification across all secret-bearing types
+	kp.Zeroize()
+	enc.Zeroize()
+	hybridKp.Zeroize()
+	hybridEnc.Zeroize()
+	randHKp.Zeroize()
+	randHEnc.Zeroize()
+	let dsaKp = t.AssertOk(MlDsaKeyGen(MlDsaParams.MlDsa44()))
+	dsaKp.Zeroize()
+
+	for buf in [kp.dk, enc.sharedSecret, hybridKp.dk, hybridEnc.sharedSecret, dsaKp.sk] {
+		var bi: I64 = 0
+		for bi < buf.Len() {
+			t.Equal(buf[bi], 0u8)
+			bi += 1
+		}
+	}
+
+	var sp = KeccakSponge.NewShake256()
+	sp.AbsorbSlice(b"top-secret-seed")
+	sp.Zeroize()
+	var li: I64 = 0
+	for li < 25 {
+		t.Equal(sp.state[li], 0u64)
+		li += 1
+	}
+}

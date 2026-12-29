@@ -1,0 +1,207 @@
+//! Hybrid post-quantum key exchange: `X25519MLKEM768` (`draft-ietf-tls-ecdhe-mlkem`, TLS 1.3 codepoint `0x11EC`).
+//!
+//! Wire format (concatenation order per IETF `draft-ietf-tls-ecdhe-mlkem` §4.1):
+//! - Encapsulation key (`ek`): 1216 bytes = `ML-KEM-768 ek (1184B) || X25519 pubkey (32B)`
+//! - Decapsulation key (`dk`): 2432 bytes = `ML-KEM-768 dk (2400B) || X25519 privkey (32B)`
+//! - Ciphertext (`ct`):        1120 bytes = `ML-KEM-768 ct (1088B) || X25519 eph pubkey (32B)`
+//! - Shared secret (`ss`):       64 bytes = `ML-KEM-768 ss (32B)   || X25519 ss (32B)`
+
+import std.crypto
+import std.rand
+
+/// `X25519MLKEM768` encapsulation key size in bytes (`1184 + 32`).
+pub const X25519_MLKEM768_EK_SIZE: I64 = 1216
+/// `X25519MLKEM768` decapsulation key size in bytes (`2400 + 32`).
+pub const X25519_MLKEM768_DK_SIZE: I64 = 2432
+/// `X25519MLKEM768` ciphertext size in bytes (`1088 + 32`).
+pub const X25519_MLKEM768_CT_SIZE: I64 = 1120
+/// `X25519MLKEM768` combined shared secret size in bytes (`32 + 32`).
+pub const X25519_MLKEM768_SS_SIZE: I64 = 64
+
+/// An `X25519MLKEM768` hybrid key pair.
+pub struct X25519MlKem768KeyPair {
+	pub ek: List[U8]
+	pub dk: List[U8]
+}
+
+def X25519MlKem768KeyPair {
+	/// Securely overwrites the hybrid secret decapsulation key `dk` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeBytes(self.dk)
+	}
+}
+
+/// The output of `X25519MLKEM768` hybrid encapsulation: 64-byte `sharedSecret` and 1120-byte `ciphertext`.
+pub struct X25519MlKem768EncapsResult {
+	pub sharedSecret: List[U8]
+	pub ciphertext: List[U8]
+}
+
+def X25519MlKem768EncapsResult {
+	/// Securely overwrites the 64-byte hybrid `sharedSecret` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeBytes(self.sharedSecret)
+	}
+}
+
+fun CopySlice32(src: Slice[U8]) -> Array[U8, 32] {
+	var out: Array[U8, 32] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		out[i] = src[i]
+		i += 1
+	}
+	out
+}
+
+/// Deterministic `X25519MLKEM768` key generation from 32-byte seeds `d`, `z`, and 32-byte `x25519Priv`.
+pub fun X25519MlKem768KeyGenInternal(
+	d: List[U8],
+	z: List[U8],
+	x25519Priv: List[U8],
+) -> X25519MlKem768KeyPair ! PqcError {
+	if x25519Priv.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "x25519mlkem768: x25519 private scalar must be 32 bytes"))
+	}
+	let kemKp = try MlKemKeyGenInternal(MlKemParams.MlKem768(), d, z)
+	let xPrivArr = CopySlice32(x25519Priv.AsSlice())
+	let xPubArr = crypto.X25519Basepoint(xPrivArr)
+	ZeroizeSlice(xPrivArr.AsSlice())
+
+	let ek = List[U8].WithCapacity(X25519_MLKEM768_EK_SIZE)
+	ek.AppendSlice(kemKp.ek.AsSlice())
+	ek.AppendSlice(xPubArr.AsSlice())
+
+	let dk = List[U8].WithCapacity(X25519_MLKEM768_DK_SIZE)
+	dk.AppendSlice(kemKp.dk.AsSlice())
+	dk.AppendSlice(x25519Priv.AsSlice())
+	kemKp.Zeroize()
+
+	.Ok(X25519MlKem768KeyPair{ ek: ek; dk: dk })
+}
+
+/// Randomized `X25519MLKEM768` key generation using the OS CSPRNG (`std.rand`).
+pub fun X25519MlKem768KeyGen() -> X25519MlKem768KeyPair ! PqcError {
+	let d = match rand.Bytes(32) {
+		.Ok(b) => b
+		.Err(_) => return .Err(PqcError.New(.Internal, "x25519mlkem768: CSPRNG failure generating d"))
+	}
+	defer {
+		ZeroizeBytes(d)
+	}
+	let z = match rand.Bytes(32) {
+		.Ok(b) => b
+		.Err(_) => return .Err(PqcError.New(.Internal, "x25519mlkem768: CSPRNG failure generating z"))
+	}
+	defer {
+		ZeroizeBytes(z)
+	}
+	let xPriv = match rand.Bytes(32) {
+		.Ok(b) => b
+		.Err(_) => return .Err(PqcError.New(.Internal, "x25519mlkem768: CSPRNG failure generating x25519 scalar"))
+	}
+	defer {
+		ZeroizeBytes(xPriv)
+	}
+	X25519MlKem768KeyGenInternal(d, z, xPriv)
+}
+
+/// Deterministic `X25519MLKEM768` encapsulation from 32-byte ML-KEM randomness `m` and 32-byte `x25519EphPriv`.
+/// Validates `ek` length (`1216`), FIPS 203 ML-KEM-768 modulus bounds, and rejects low-order X25519 peer points.
+pub fun X25519MlKem768EncapsInternal(
+	ek: List[U8],
+	m: List[U8],
+	x25519EphPriv: List[U8],
+) -> X25519MlKem768EncapsResult ! PqcError {
+	if ek.Len() != X25519_MLKEM768_EK_SIZE {
+		return .Err(PqcError.New(.InvalidKey, "x25519mlkem768: encapsulation key must be 1216 bytes"))
+	}
+	if x25519EphPriv.Len() != 32 {
+		return .Err(PqcError.New(.InvalidInput, "x25519mlkem768: x25519 ephemeral scalar must be 32 bytes"))
+	}
+
+	let kemEk = SliceBytes(ek, 0, 1184)
+	let kemRes = try MlKemEncapsInternal(MlKemParams.MlKem768(), kemEk, m)
+
+	let peerPubArr = CopySlice32(ek.AsSlice()[1184..1216])
+	let ephPrivArr = CopySlice32(x25519EphPriv.AsSlice())
+	let ephPubArr = crypto.X25519Basepoint(ephPrivArr)
+	let xSsArr = match crypto.X25519(ephPrivArr, peerPubArr) {
+		.Ok(ss) => ss
+		.Err(e) => {
+			ZeroizeSlice(ephPrivArr.AsSlice())
+			kemRes.Zeroize()
+			return .Err(PqcError.New(.InvalidKey, "x25519mlkem768: x25519 exchange failed: " + e.ToString()))
+		}
+	}
+	ZeroizeSlice(ephPrivArr.AsSlice())
+
+	let ct = List[U8].WithCapacity(X25519_MLKEM768_CT_SIZE)
+	ct.AppendSlice(kemRes.ciphertext.AsSlice())
+	ct.AppendSlice(ephPubArr.AsSlice())
+
+	let ss = List[U8].WithCapacity(X25519_MLKEM768_SS_SIZE)
+	ss.AppendSlice(kemRes.sharedSecret.AsSlice())
+	ss.AppendSlice(xSsArr.AsSlice())
+	ZeroizeSlice(xSsArr.AsSlice())
+	kemRes.Zeroize()
+
+	.Ok(X25519MlKem768EncapsResult{ sharedSecret: ss; ciphertext: ct })
+}
+
+/// Randomized `X25519MLKEM768` encapsulation using the OS CSPRNG (`std.rand`).
+pub fun X25519MlKem768Encaps(ek: List[U8]) -> X25519MlKem768EncapsResult ! PqcError {
+	let m = match rand.Bytes(32) {
+		.Ok(b) => b
+		.Err(_) => return .Err(PqcError.New(.Internal, "x25519mlkem768: CSPRNG failure generating m"))
+	}
+	defer {
+		ZeroizeBytes(m)
+	}
+	let ephPriv = match rand.Bytes(32) {
+		.Ok(b) => b
+		.Err(_) => return .Err(PqcError.New(.Internal, "x25519mlkem768: CSPRNG failure generating x25519 scalar"))
+	}
+	defer {
+		ZeroizeBytes(ephPriv)
+	}
+	X25519MlKem768EncapsInternal(ek, m, ephPriv)
+}
+
+/// `X25519MLKEM768` decapsulation returning the 64-byte combined shared secret `ML-KEM-768 ss || X25519 ss`.
+/// Preserves FIPS 203 implicit rejection on ML-KEM ciphertext tampering and rejects low-order X25519 points.
+pub fun X25519MlKem768Decaps(dk: List[U8], ct: List[U8]) -> List[U8] ! PqcError {
+	if dk.Len() != X25519_MLKEM768_DK_SIZE {
+		return .Err(PqcError.New(.InvalidKey, "x25519mlkem768: decapsulation key must be 2432 bytes"))
+	}
+	if ct.Len() != X25519_MLKEM768_CT_SIZE {
+		return .Err(PqcError.New(.InvalidCiphertext, "x25519mlkem768: ciphertext must be 1120 bytes"))
+	}
+
+	let kemDk = SliceBytes(dk, 0, 2400)
+	defer {
+		ZeroizeBytes(kemDk)
+	}
+	let kemCt = SliceBytes(ct, 0, 1088)
+	let kemSs = try MlKemDecapsInternal(MlKemParams.MlKem768(), kemDk, kemCt)
+	defer {
+		ZeroizeBytes(kemSs)
+	}
+
+	let xPrivArr = CopySlice32(dk.AsSlice()[2400..2432])
+	let ephPubArr = CopySlice32(ct.AsSlice()[1088..1120])
+	let xSsArr = match crypto.X25519(xPrivArr, ephPubArr) {
+		.Ok(ss) => ss
+		.Err(e) => {
+			ZeroizeSlice(xPrivArr.AsSlice())
+			return .Err(PqcError.New(.InvalidCiphertext, "x25519mlkem768: x25519 exchange failed: " + e.ToString()))
+		}
+	}
+	ZeroizeSlice(xPrivArr.AsSlice())
+
+	let ss = List[U8].WithCapacity(X25519_MLKEM768_SS_SIZE)
+	ss.AppendSlice(kemSs.AsSlice())
+	ss.AppendSlice(xSsArr.AsSlice())
+	ZeroizeSlice(xSsArr.AsSlice())
+	.Ok(ss)
+}

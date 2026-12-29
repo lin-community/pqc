@@ -96,6 +96,13 @@ pub struct MlDsaKeyPair {
 	pub sk: List[U8]
 }
 
+def MlDsaKeyPair {
+	/// Securely overwrites the secret signing key `sk` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeBytes(self.sk)
+	}
+}
+
 /// Builds the pure ML-DSA domain-separated message `M' = 0x00 || len(ctx) || ctx || msg`.
 pub fun MlDsaBuildMPrime(msg: List[U8], ctx: List[U8]) -> List[U8] ! PqcError {
 	if ctx.Len() > 255 {
@@ -209,7 +216,13 @@ pub fun MlDsaKeyGenInternal(params: MlDsaParams, xi: List[U8]) -> MlDsaKeyPair !
 			MlDsaBitPackPtr(t0p, 4096, 13, skSl, t0SkOff + 416 * i)
 			i += 1
 		}
+		ZeroizeI64Ptr(s1p, 1792)
+		ZeroizeI64Ptr(pp, 256)
+		ZeroizeI64Ptr(t0p, 256)
+		ZeroizeI64Ptr(accp, 256)
 	}
+	sp.Zeroize()
+	ZeroizeSlice(expanded.AsSlice())
 
 	var trSp = KeccakSponge.NewShake256()
 	trSp.AbsorbSlice(pkSl)
@@ -250,6 +263,9 @@ pub fun MlDsaSignInternal(params: MlDsaParams, sk: List[U8], mPrime: List[U8], r
 	let workTotal = offWMinusCs2 + (k << 8)
 	// SAFETY: `work` is POD `I64`; every polynomial slice in `work` is fully written before any read.
 	let work = unsafe UninitI64s(workTotal)
+	defer {
+		ZeroizeI64List(work)
+	}
 
 	// Decode & NTT s1, s2, t0 directly into flat workspace (zero intermediate allocations).
 	fixed (work) {
@@ -668,6 +684,9 @@ pub fun MlDsaKeyGen(params: MlDsaParams) -> MlDsaKeyPair ! PqcError {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating xi"))
 	}
+	defer {
+		ZeroizeBytes(xi)
+	}
 	MlDsaKeyGenInternal(params, xi)
 }
 
@@ -677,6 +696,9 @@ pub fun MlDsaSign(params: MlDsaParams, sk: List[U8], msg: List[U8], ctx: List[U8
 	let rnd = match rand.Bytes(32) {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mldsa: CSPRNG failure generating rnd"))
+	}
+	defer {
+		ZeroizeBytes(rnd)
 	}
 	MlDsaSignInternal(params, sk, mPrime, rnd)
 }

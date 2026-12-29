@@ -72,10 +72,24 @@ pub struct MlKemKeyPair {
 	pub dk: List[U8]
 }
 
+def MlKemKeyPair {
+	/// Securely overwrites the secret decapsulation key `dk` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeBytes(self.dk)
+	}
+}
+
 /// The output of ML-KEM encapsulation: 32-byte `sharedSecret` and `ciphertext`.
 pub struct MlKemEncapsResult {
 	pub sharedSecret: List[U8]
 	pub ciphertext: List[U8]
+}
+
+def MlKemEncapsResult {
+	/// Securely overwrites the 32-byte `sharedSecret` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeBytes(self.sharedSecret)
+	}
 }
 
 /// FIPS 203 Section 4.2.1: Division-free constant-time Compress_d(x) for d in {1, 4, 5, 10, 11}.
@@ -621,7 +635,12 @@ fun KPkeKeyGenInto(params: MlKemParams, d: Slice[U8], ekSl: Slice[U8], dkPkeSl: 
 			MlKemByteEncodePtr(12, sp + (i << 8), dkPkeSl, 384 * i)
 			i += 1
 		}
+		ZeroizeI64Ptr(sp, 1024)
+		ZeroizeI64Ptr(ep, 1024)
+		ZeroizeI64Ptr(accp, 256)
 	}
+	gSp.Zeroize()
+	ZeroizeSlice(gOut.AsSlice())
 }
 
 /// FIPS 203 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r) writing directly into `ctSl` (zero heap allocs).
@@ -714,6 +733,11 @@ fun KPkeEncryptInto(params: MlKemParams, ekPke: Slice[U8], m: Slice[U8], r: Slic
 			vc += 1
 		}
 		MlKemByteEncodePtr(params.dv, accp, ctSl, params.k * c1PolyBytes)
+		ZeroizeI64Ptr(yp, 1024)
+		ZeroizeI64Ptr(e1p, 1024)
+		ZeroizeI64Ptr(e2p, 256)
+		ZeroizeI64Ptr(mbp, 256)
+		ZeroizeI64Ptr(accp, 256)
 	}
 }
 
@@ -755,6 +779,9 @@ fun KPkeDecryptArray(params: MlKemParams, dkPke: Slice[U8], ct: Slice[U8]) -> Ar
 			idx += 1
 		}
 		MlKemByteEncodePtr(1, vp, out.AsSlice(), 0)
+		ZeroizeI64Ptr(sp, 256)
+		ZeroizeI64Ptr(accp, 256)
+		ZeroizeI64Ptr(vp, 256)
 	}
 	out
 }
@@ -823,6 +850,8 @@ pub fun MlKemEncapsInternal(params: MlKemParams, ek: List[U8], m: List[U8]) -> M
 	sharedSecret.AppendSlice(gOut.AsSlice()[0..32])
 	let ct = ZeroBytes(params.ctSize)
 	KPkeEncryptInto(params, ek.AsSlice(), m.AsSlice(), gOut.AsSlice()[32..64], ct.AsSlice())
+	gSp.Zeroize()
+	ZeroizeSlice(gOut.AsSlice())
 	.Ok(MlKemEncapsResult{ sharedSecret: sharedSecret; ciphertext: ct })
 }
 
@@ -898,6 +927,12 @@ pub fun MlKemDecapsInternal(params: MlKemParams, dk: List[U8], ct: List[U8]) -> 
 		out.Push(kp ^ (nzMask & (kp ^ kBar[oi])))
 		oi += 1
 	}
+	gSp.Zeroize()
+	jSp.Zeroize()
+	ZeroizeSlice(mPrime.AsSlice())
+	ZeroizeSlice(gOut.AsSlice())
+	ZeroizeSlice(kBar.AsSlice())
+	ZeroizeSlice(ctPrimeBuf.AsSlice())
 	.Ok(out)
 }
 
@@ -907,9 +942,15 @@ pub fun MlKemKeyGen(params: MlKemParams) -> MlKemKeyPair ! PqcError {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating d"))
 	}
+	defer {
+		ZeroizeBytes(d)
+	}
 	let z = match rand.Bytes(32) {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating z"))
+	}
+	defer {
+		ZeroizeBytes(z)
 	}
 	MlKemKeyGenInternal(params, d, z)
 }
@@ -919,6 +960,9 @@ pub fun MlKemEncaps(params: MlKemParams, ek: List[U8]) -> MlKemEncapsResult ! Pq
 	let m = match rand.Bytes(32) {
 		.Ok(b) => b
 		.Err(_) => return .Err(PqcError.New(.Internal, "mlkem: CSPRNG failure generating m"))
+	}
+	defer {
+		ZeroizeBytes(m)
 	}
 	MlKemEncapsInternal(params, ek, m)
 }
