@@ -5,8 +5,8 @@ import core.mem
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
 	@Inline
 	@NoGC
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
-		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 		unsafe {
 			mem.ReadUnaligned[U64]((p + off) as *U64)
 		}
@@ -14,8 +14,8 @@ import core.mem
 
 	@Inline
 	@NoGC
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
-		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 		unsafe {
 			mem.WriteUnaligned[U64]((dst + off) as *U64, v)
 		}
@@ -25,8 +25,8 @@ import core.mem
 @When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
 	@Inline
 	@NoGC
+	// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 	unsafe fun LoadU64LEPtr(p: *U8, off: I64) -> U64 {
-		// SAFETY: Caller guarantees `p + off .. p + off + 8` is in-bounds and pinned.
 		unsafe {
 			(p[off] as U64) | ((p[off + 1] as U64) << 8u64) | ((p[off + 2] as U64) << 16u64) |
 				((p[off + 3] as U64) << 24u64) | ((p[off + 4] as U64) << 32u64) |
@@ -37,8 +37,8 @@ import core.mem
 
 	@Inline
 	@NoGC
+	// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 	unsafe fun StoreU64LEPtr(dst: *U8, off: I64, v: U64) {
-		// SAFETY: Caller guarantees `dst + off .. dst + off + 8` is in-bounds and writable.
 		unsafe {
 			dst[off] = (v & 0xFFu64) as U8
 			dst[off + 1] = ((v >> 8u64) & 0xFFu64) as U8
@@ -63,9 +63,9 @@ const KECCAK_RC: Slice[U64] = [
 
 /// Register-minimal single Keccak-f[1600] round writing `dst` from `src` (only ~10 live `U64` vars,
 /// inline rotations, zero `Rotl64` call overhead, zero ARM64 GPR spills).
+// SAFETY: Caller guarantees `src` and `dst` are non-overlapping 25-lane `U64` buffers.
 @NoGC
 unsafe fun KeccakRoundPingPong(src: *U64, dst: *U64, rcVal: U64) {
-	// SAFETY: Caller guarantees `src` and `dst` are non-overlapping 25-lane `U64` buffers.
 	unsafe {
 		let c0 = src[0] ^ src[5] ^ src[10] ^ src[15] ^ src[20]
 		let c1 = src[1] ^ src[6] ^ src[11] ^ src[16] ^ src[21]

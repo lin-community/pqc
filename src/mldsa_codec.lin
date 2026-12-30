@@ -4,6 +4,7 @@ import core.mem
 
 /// Packs 256 unsigned `bits`-bit integers from raw pointer `vp` directly into `dst[dstOff..dstOff + 32*bits]`.
 /// Specialized byte-packed fast paths cover all FIPS 204 widths (3, 4, 6, 10, 13, 18, 20).
+// SAFETY: caller guarantees `vp` points to 256 readable `I64` values; `dst` bounds are checked before write.
 @NoGC
 unsafe fun MlDsaPackBitsPtr(bits: I64, vp: *I64, dst: Slice[U8], dstOff: I64) {
 	let need = 32 * bits
@@ -157,6 +158,7 @@ unsafe fun MlDsaPackBitsPtr(bits: I64, vp: *I64, dst: Slice[U8], dstOff: I64) {
 }
 
 /// Unpacks `32 * bits` bytes starting at `off` into raw pointer `op` (256 entries).
+// SAFETY: caller guarantees `op` points to 256 writable `I64` entries; `data` bounds are checked before read.
 @NoGC
 unsafe fun MlDsaUnpackBitsIntoPtr(bits: I64, data: Slice[U8], off: I64, op: *I64) {
 	let need = 32 * bits
@@ -297,6 +299,7 @@ unsafe fun MlDsaUnpackBitsIntoPtr(bits: I64, data: Slice[U8], off: I64, op: *I64
 }
 
 /// FIPS 204 Algorithm 17: BitPack(w, a, b) packing `b - w[i]` from raw pointer `wp` directly into `dst[dstOff..]`.
+// SAFETY: caller guarantees `wp` points to 256 readable `I64` values.
 @NoGC
 unsafe fun MlDsaBitPackPtr(wp: *I64, b: I64, bits: I64, dst: Slice[U8], dstOff: I64) {
 	let shifted: Array[I64, 256] = Array.Zero()
@@ -313,6 +316,7 @@ unsafe fun MlDsaBitPackPtr(wp: *I64, b: I64, bits: I64, dst: Slice[U8], dstOff: 
 }
 
 /// FIPS 204 Algorithm 19: BitUnpack into raw pointer `op` returning canonical `[0, q-1]` coefficients `ModQ(b - u)`.
+// SAFETY: caller guarantees `op` points to 256 writable `I64` entries.
 @NoGC
 unsafe fun MlDsaBitUnpackModQIntoPtr(data: Slice[U8], off: I64, b: I64, bits: I64, op: *I64) {
 	// SAFETY: caller guarantees `op` points to 256 writable `I64`s.
@@ -327,6 +331,7 @@ unsafe fun MlDsaBitUnpackModQIntoPtr(data: Slice[U8], off: I64, b: I64, bits: I6
 }
 
 /// FIPS 204 Algorithm 20: HintBitPack(h) from compact `k * 256` `U8` hint buffer into `dst[dstOff..dstOff + omega + k]`.
+// SAFETY: caller guarantees `hp` points to `params.k * 256` readable `U8` bytes; `dst` bounds are checked before write.
 @NoGC
 unsafe fun MlDsaHintBitPackU8Ptr(params: MlDsaParams, hp: *U8, dst: Slice[U8], dstOff: I64) {
 	let total = params.omega + params.k
@@ -357,6 +362,7 @@ unsafe fun MlDsaHintBitPackU8Ptr(params: MlDsaParams, hp: *U8, dst: Slice[U8], d
 }
 
 /// FIPS 204 Algorithm 21: HintBitUnpack(y) into compact zeroed `k * 256` `U8` buffer with strict canonical validation.
+// SAFETY: caller guarantees `hp` points to `params.k * 256` zeroed writable `U8` bytes; `data` bounds are checked before read.
 @NoGC
 unsafe fun MlDsaHintBitUnpackIntoU8Ptr(params: MlDsaParams, data: Slice[U8], off: I64, hp: *U8) -> Bool {
 	let total = params.omega + params.k
@@ -397,6 +403,7 @@ unsafe fun MlDsaHintBitUnpackIntoU8Ptr(params: MlDsaParams, data: Slice[U8], off
 }
 
 /// FIPS 204 Algorithm 29: SampleInBall(rho) via SHAKE256 into raw pointer `cp` (256 zeroed entries).
+// SAFETY: caller guarantees `cp` points to 256 zeroed writable `I64` entries.
 @NoGC
 unsafe fun MlDsaSampleInBallIntoPtr(tau: I64, rho: Slice[U8], cp: *I64) {
 	var sp = KeccakSponge.NewShake256()
@@ -433,6 +440,7 @@ unsafe fun MlDsaSampleInBallIntoPtr(tau: I64, rho: Slice[U8], cp: *I64) {
 }
 
 /// FIPS 204 Algorithm 30: Block-buffered RejNTTPoly(rho || s || r) directly into raw pointer `ap` (256 entries).
+// SAFETY: caller guarantees `ap` points to 256 writable `I64` entries.
 @NoGC
 unsafe fun MlDsaRejNttPolyIntoPtr(rho: Slice[U8], s: U8, r: U8, ap: *I64) {
 	var sp = KeccakSponge.NewShake128()
@@ -466,6 +474,7 @@ unsafe fun MlDsaRejNttPolyIntoPtr(rho: Slice[U8], s: U8, r: U8, ap: *I64) {
 }
 
 /// FIPS 204 Algorithm 31: Block-buffered RejBoundedPoly(rho' || le16(nonce)) directly into raw pointer `ap` (256 entries).
+// SAFETY: caller guarantees `ap` points to 256 writable `I64` entries.
 @NoGC
 unsafe fun MlDsaRejBoundedPolyIntoPtr(eta: I64, rhoPrime: Slice[U8], nonce: I64, ap: *I64) {
 	var sp = KeccakSponge.NewShake256()
@@ -518,6 +527,7 @@ unsafe fun MlDsaRejBoundedPolyIntoPtr(eta: I64, rhoPrime: Slice[U8], nonce: I64,
 }
 
 /// Allocates an uninitialized `List[I64]` of length `n` in one single allocation (caller writes all entries before read).
+// SAFETY: `I64` is POD and `WithCapacity(n)` backs `n` elements; caller initializes all `0..n` before reading.
 unsafe fun UninitI64s(n: I64) -> List[I64] {
 	let out = List[I64].WithCapacity(n)
 	if n > 0 {
@@ -552,6 +562,7 @@ fun MlDsaExpandAFlatI64(params: MlDsaParams, rho: Slice[U8]) -> List[I64] {
 }
 
 /// FIPS 204 Algorithm 34: Zero-alloc ExpandMask directly into raw pointer `yp` (`l * 256` entries).
+// SAFETY: caller guarantees `yp` points to `params.l * 256` writable `I64` entries.
 @NoGC
 unsafe fun MlDsaExpandMaskIntoPtr(params: MlDsaParams, rhoDoublePrime: Slice[U8], mu: I64, yp: *I64) {
 	let outLen = 32 * params.gamma1Bits

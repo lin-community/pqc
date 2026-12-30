@@ -124,6 +124,7 @@ fun MlDsaArrToPoly(src: Array[I64, 256]) -> List[I64] {
 	out
 }
 
+// SAFETY: caller guarantees `p` points to 256 readable `I64` coefficients.
 @NoGC
 unsafe fun MlDsaPolyInfNormPtr(p: *I64) -> I64 {
 	var maxV: I64 = 0
@@ -150,6 +151,7 @@ fun MlDsaPolyInfNormArr(poly: Array[I64, 256]) -> I64 {
 }
 
 /// Converts a polynomial into the Montgomery domain (`x * R mod q`) via raw pointers.
+// SAFETY: caller guarantees `ap` and `op` each point to 256 valid `I64` coefficients.
 @NoGC
 unsafe fun MlDsaToMontPtr(op: *I64, ap: *I64) {
 	// SAFETY: caller guarantees `ap` and `op` each point to 256 `I64` coefficients.
@@ -163,6 +165,7 @@ unsafe fun MlDsaToMontPtr(op: *I64, ap: *I64) {
 }
 
 /// Pointwise multiply via raw pointers where `bp` is pre-scaled into the Montgomery domain (`x * R mod q`).
+// SAFETY: caller guarantees `op`, `ap`, and `bp` each point to 256 valid `I64` coefficients.
 @NoGC
 unsafe fun MlDsaPointwiseMontPtr(op: *I64, ap: *I64, bp: *I64) {
 	// SAFETY: caller guarantees `op`, `ap`, `bp` each point to 256 `I64` coefficients.
@@ -177,6 +180,7 @@ unsafe fun MlDsaPointwiseMontPtr(op: *I64, ap: *I64, bp: *I64) {
 
 /// Fused pointwise multiply-accumulate via raw pointers with lazy Montgomery accumulation
 /// (zero modular addition per lane; caller reduces via `MlDsaInvNttPtr` or canonical pass).
+// SAFETY: caller guarantees `accp`, `ap`, and `bp` each point to 256 valid `I64` coefficients.
 @NoGC
 unsafe fun MlDsaMulAccumMontLazyPtr(accp: *I64, ap: *I64, bp: *I64) {
 	// SAFETY: caller guarantees `accp`, `ap`, `bp` each point to 256 `I64` coefficients.
@@ -192,6 +196,7 @@ unsafe fun MlDsaMulAccumMontLazyPtr(accp: *I64, ap: *I64, bp: *I64) {
 }
 
 /// Fused pointwise multiply-accumulate via raw pointers using a single Montgomery reduction per lane.
+// SAFETY: caller guarantees `accp`, `ap`, and `bp` each point to 256 valid `I64` coefficients.
 @NoGC
 unsafe fun MlDsaMulAccumMontPtr(accp: *I64, ap: *I64, bp: *I64) {
 	// SAFETY: caller guarantees `accp`, `ap`, `bp` each point to 256 `I64` coefficients.
@@ -234,6 +239,7 @@ fun MlDsaMulAccumMontArr(var acc: Array[I64, 256], a: Array[I64, 256], bMont: Ar
 
 /// FIPS 204 Algorithm 41: In-place Forward NTT via raw pointer using lazy Montgomery butterflies
 /// and a single final `reduce32` canonical pass (`|wp[i]| < 10q` -> `[0, q-1]`).
+// SAFETY: caller guarantees `wp` points to 256 readable/writable `I64` coefficients.
 @NoGC
 unsafe fun MlDsaNttPtr(wp: *I64) {
 	let zetas = MLDSA_ZETAS_MONT
@@ -278,6 +284,7 @@ unsafe fun MlDsaNttPtr(wp: *I64) {
 }
 
 /// Fused Forward NTT + Montgomery-domain conversion (`wp[i] * R mod q`) in one final pass.
+// SAFETY: caller guarantees `wp` points to 256 readable/writable `I64` coefficients.
 @NoGC
 unsafe fun MlDsaNttToMontPtr(wp: *I64) {
 	let zetas = MLDSA_ZETAS_MONT
@@ -340,6 +347,7 @@ fun MlDsaNtt(src: List[I64]) -> List[I64] {
 /// FIPS 204 Algorithm 42: In-place Inverse NTT via raw pointer using lazy Montgomery butterflies.
 /// Accepts inputs with `|wp[i]| <= 16q` (including lazy-accumulated matrix-vector products) and
 /// outputs canonical `[0, q-1]`.
+// SAFETY: caller guarantees `wp` points to 256 readable/writable `I64` coefficients.
 @NoGC
 unsafe fun MlDsaInvNttPtr(wp: *I64) {
 	let zetas = MLDSA_ZETAS_MONT

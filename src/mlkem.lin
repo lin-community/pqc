@@ -110,6 +110,7 @@ fun MlKemDecompress(d: I64, y: I64) -> I64 {
 }
 
 /// FIPS 203 Algorithm 5: Fast byte-packed ByteEncode_d from raw pointer `fp` into `dst[dstOff..dstOff + 32*d]`.
+// SAFETY: caller guarantees `fp` points to 256 readable `I64` coefficients; `dst` bounds are checked before write.
 @NoGC
 unsafe fun MlKemByteEncodePtr(d: I64, fp: *I64, dst: Slice[U8], dstOff: I64) {
 	let need = 32 * d
@@ -252,6 +253,7 @@ fun MlKemByteEncodeArr(d: I64, f: Array[I64, 256]) -> List[U8] {
 }
 
 /// FIPS 203 Algorithm 6: Fast byte-packed ByteDecode_d directly into raw pointer `op` (256 entries).
+// SAFETY: caller guarantees `op` points to 256 writable `I64` entries; `data` bounds are checked before read.
 @NoGC
 unsafe fun MlKemByteDecodeIntoPtr(d: I64, data: Slice[U8], off: I64, op: *I64) {
 	let need = 32 * d
@@ -434,6 +436,7 @@ fun MlKemValidateEkModulus(k: I64, ek: List[U8]) -> Bool {
 }
 
 /// FIPS 203 Algorithm 7: Block-buffered SampleNTT(rho || b1 || b2) directly into raw pointer `ap` (256 entries).
+// SAFETY: caller guarantees `ap` points to 256 writable `I64` entries.
 @NoGC
 unsafe fun MlKemSampleNttIntoPtr(rho: Slice[U8], b1: U8, b2: U8, ap: *I64) {
 	var sp = KeccakSponge.NewShake128()
@@ -487,6 +490,7 @@ fun MlKemSampleNttArr(rho: List[U8], b1: U8, b2: U8) -> Array[I64, 256] {
 }
 
 /// FIPS 203 Algorithm 8: Fast specialized SamplePolyCBD_eta directly into raw pointer `fp` (256 entries).
+// SAFETY: caller guarantees `fp` points to 256 writable `I64` entries; `b` bounds are checked before read.
 @NoGC
 unsafe fun MlKemSamplePolyCbdIntoPtr(eta: I64, b: Slice[U8], fp: *I64) {
 	let need = 64 * eta
@@ -546,6 +550,7 @@ unsafe fun MlKemSamplePolyCbdIntoPtr(eta: I64, b: Slice[U8], fp: *I64) {
 }
 
 /// Zero-alloc PRF_eta + SamplePolyCBD_eta directly into raw pointer `fp` (256 entries).
+// SAFETY: caller guarantees `fp` points to 256 writable `I64` entries.
 @NoGC
 unsafe fun MlKemPrfCbdIntoPtr(eta: I64, sigma: Slice[U8], n: U8, fp: *I64) {
 	var sp = KeccakSponge.NewShake256()

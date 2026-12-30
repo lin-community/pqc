@@ -120,6 +120,7 @@ fun MlKemPolySubArr(a: Array[I64, 256], b: Array[I64, 256]) -> Array[I64, 256] {
 /// FIPS 203 Algorithm 9: In-place Forward Number-Theoretic Transform (NTT) via raw pointer.
 /// Uses lazy Montgomery reduction (`R = 2^16`, `QINV = 62209`) across all 7 butterfly layers and a
 /// single final canonical Barrett pass (`fp[i] in (-10q, 10q)` -> `[0, q-1]`).
+// SAFETY: caller guarantees `fp` points to 256 readable/writable `I64` coefficients.
 @NoGC
 unsafe fun MlKemNttPtr(fp: *I64) {
 	let zetas = MLKEM_ZETAS_MONT
@@ -178,6 +179,7 @@ fun MlKemNtt(src: List[I64]) -> List[I64] {
 
 /// FIPS 203 Algorithm 10: In-place Inverse Number-Theoretic Transform (NTT^{-1}) via raw pointer.
 /// Uses lazy Montgomery reduction (`R = 2^16`, `QINV = 62209`) and `128^{-1} * 2^16 mod 3329 = 512`.
+// SAFETY: caller guarantees `fp` points to 256 readable/writable `I64` coefficients.
 @NoGC
 unsafe fun MlKemInvNttPtr(fp: *I64) {
 	let zetas = MLKEM_ZETAS_MONT
@@ -237,6 +239,7 @@ fun MlKemInvNtt(src: List[I64]) -> List[I64] {
 }
 
 /// Fused MultiplyNTTs accumulate directly via raw pointers (zero 2 KB struct copies).
+// SAFETY: caller guarantees `accp`, `ap`, and `bp` each point to 256 valid `I64` coefficients.
 @NoGC
 unsafe fun MlKemMulAccumPtr(accp: *I64, ap: *I64, bp: *I64) {
 	let gammas = MLKEM_GAMMAS
