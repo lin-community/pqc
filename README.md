@@ -32,7 +32,7 @@ All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.2.7"
+"lin-community/pqc" = "0.2.8"
 ```
 
 Requires Lin `>=0.22.0` (uses `0.22` stdlib hex/rand helpers).
@@ -183,19 +183,19 @@ pub fun Main() -> I64 {
 
 ## Performance Baselines
 
-Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0` (`lin bench --opt speed --samples 5 --time 300ms .`, `v0.2.7`):
+Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0` (`lin bench --opt speed --time 150ms --samples 3 .`, `v0.2.8`):
 
 | Benchmark | Median | Mean | Throughput | Alloc / op |
 | --- | ---: | ---: | ---: | ---: |
-| `BenchMlKem768KeyGen` | **111.6 us** | 112.8 us | 30.6 MB/s | 4.1 KB / 4 |
-| `BenchMlKem768KeyGenInto` | **114.5 us** | 115.1 us | 29.9 MB/s | **0 B / 0** |
-| `BenchMlKem768Encaps` | **124.8 us** | 124.8 us | 8.6 MB/s | 1.3 KB / 4 |
-| `BenchMlKem768EncapsInto` | **127.9 us** | 128.0 us | 8.4 MB/s | **0 B / 0** |
-| `BenchMlKem768Decaps` | **168.5 us** | 168.2 us | 6.3 MB/s | **0 B / 0** |
-| `BenchMlKem768DecapsInto` | **183.2 us** | 182.1 us | 5.8 MB/s | **0 B / 0** |
+| `BenchMlKem768KeyGen` | **113.2 us** | 113.3 us | 30.2 MB/s | 4.3 KB / 4 |
+| `BenchMlKem768KeyGenInto` | **118.0 us** | 117.6 us | 29.0 MB/s | **0 B / 0** |
+| `BenchMlKem768Encaps` | **124.8 us** | 124.8 us | 8.6 MB/s | 1.4 KB / 4 |
+| `BenchMlKem768EncapsInto` | **123.5 us** | 123.6 us | 8.6 MB/s | **0 B / 0** |
+| `BenchMlKem768Decaps` | **167.2 us** | 167.1 us | 6.4 MB/s | **0 B / 0** |
+| `BenchMlKem768DecapsInto` | **169.9 us** | 169.9 us | 6.3 MB/s | **0 B / 0** |
 | `BenchMlDsa65Sign` | **1.3 ms** | 1.3 ms | 2.5 MB/s | 130.1 KB / 4 |
-| `BenchMlDsa65Verify` | **403.3 us** | 414.1 us | 7.9 MB/s | **0 B / 0** |
-| `BenchSha3_256_1KB` | **10.3 us** | 10.3 us | 95.0 MB/s | **0 B / 0** |
+| `BenchMlDsa65Verify` | **412.9 us** | 415.5 us | 7.8 MB/s | **0 B / 0** |
+| `BenchSha3_256_1KB` | **9.8 us** | 9.8 us | 100.0 MB/s | **0 B / 0** |
 
 *Optimizations include register-minimal ping-pong Keccak-f[1600] rounds with inline rotations, lazy signed Montgomery NTT/InvNTT + fused `MlDsaNttToMontPtr` + lazy `MlDsaMulAccumMontLazyPtr`, `mem.Uninit` stack scratch buffers, 8×-unrolled volatile `ZeroizeI64Ptr`, and zero-alloc `*Into` / `MlDsaVerifySlice` APIs.*
 

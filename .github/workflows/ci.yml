@@ -56,6 +56,14 @@ jobs:
       - name: Type check
         run: lin check --deny-warnings --include-tests .
 
+      - name: Cross-target check (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          lin check --deny-warnings --target x86_64-linux .
+          lin check --deny-warnings --target x86_64-windows .
+          lin check --deny-warnings --target wasm32-wasi .
+
       - name: Pure-Lin boundary scan
         if: runner.os == 'Linux'
         shell: bash
