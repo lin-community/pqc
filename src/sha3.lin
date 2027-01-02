@@ -1,5 +1,6 @@
 //! NIST FIPS 202: Keccak-f[1600], incremental Keccak sponge, SHA3-256, SHA3-512, SHAKE128, and SHAKE256.
 
+import core.bits
 import core.mem
 
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
@@ -62,7 +63,7 @@ const KECCAK_RC: Slice[U64] = [
 ]
 
 /// Register-minimal single Keccak-f[1600] round writing `dst` from `src` (only ~10 live `U64` vars,
-/// inline rotations, zero `Rotl64` call overhead, zero ARM64 GPR spills).
+/// hardware rotate via `bits.RotateLeft64`, zero ARM64 GPR spills).
 // SAFETY: Caller guarantees `src` and `dst` are non-overlapping 25-lane `U64` buffers.
 @NoGC
 unsafe fun KeccakRoundPingPong(src: *U64, dst: *U64, rcVal: U64) {
@@ -73,86 +74,61 @@ unsafe fun KeccakRoundPingPong(src: *U64, dst: *U64, rcVal: U64) {
 		let c3 = src[3] ^ src[8] ^ src[13] ^ src[18] ^ src[23]
 		let c4 = src[4] ^ src[9] ^ src[14] ^ src[19] ^ src[24]
 
-		let d0 = c4 ^ ((c1 << 1u64) | (c1 >> 63u64))
-		let d1 = c0 ^ ((c2 << 1u64) | (c2 >> 63u64))
-		let d2 = c1 ^ ((c3 << 1u64) | (c3 >> 63u64))
-		let d3 = c2 ^ ((c4 << 1u64) | (c4 >> 63u64))
-		let d4 = c3 ^ ((c0 << 1u64) | (c0 >> 63u64))
+		let d0 = c4 ^ bits.RotateLeft64(c1, 1)
+		let d1 = c0 ^ bits.RotateLeft64(c2, 1)
+		let d2 = c1 ^ bits.RotateLeft64(c3, 1)
+		let d3 = c2 ^ bits.RotateLeft64(c4, 1)
+		let d4 = c3 ^ bits.RotateLeft64(c0, 1)
 
-		var x: U64 = 0u64
 		var b0 = src[0] ^ d0
-		x = src[6] ^ d1
-		var b1 = (x << 44u64) | (x >> 20u64)
-		x = src[12] ^ d2
-		var b2 = (x << 43u64) | (x >> 21u64)
-		x = src[18] ^ d3
-		var b3 = (x << 21u64) | (x >> 43u64)
-		x = src[24] ^ d4
-		var b4 = (x << 14u64) | (x >> 50u64)
+		var b1 = bits.RotateLeft64(src[6] ^ d1, 44)
+		var b2 = bits.RotateLeft64(src[12] ^ d2, 43)
+		var b3 = bits.RotateLeft64(src[18] ^ d3, 21)
+		var b4 = bits.RotateLeft64(src[24] ^ d4, 14)
 		dst[0] = b0 ^ (~b1 & b2) ^ rcVal
 		dst[1] = b1 ^ (~b2 & b3)
 		dst[2] = b2 ^ (~b3 & b4)
 		dst[3] = b3 ^ (~b4 & b0)
 		dst[4] = b4 ^ (~b0 & b1)
 
-		x = src[3] ^ d3
-		b0 = (x << 28u64) | (x >> 36u64)
-		x = src[9] ^ d4
-		b1 = (x << 20u64) | (x >> 44u64)
-		x = src[10] ^ d0
-		b2 = (x << 3u64) | (x >> 61u64)
-		x = src[16] ^ d1
-		b3 = (x << 45u64) | (x >> 19u64)
-		x = src[22] ^ d2
-		b4 = (x << 61u64) | (x >> 3u64)
+		b0 = bits.RotateLeft64(src[3] ^ d3, 28)
+		b1 = bits.RotateLeft64(src[9] ^ d4, 20)
+		b2 = bits.RotateLeft64(src[10] ^ d0, 3)
+		b3 = bits.RotateLeft64(src[16] ^ d1, 45)
+		b4 = bits.RotateLeft64(src[22] ^ d2, 61)
 		dst[5] = b0 ^ (~b1 & b2)
 		dst[6] = b1 ^ (~b2 & b3)
 		dst[7] = b2 ^ (~b3 & b4)
 		dst[8] = b3 ^ (~b4 & b0)
 		dst[9] = b4 ^ (~b0 & b1)
 
-		x = src[1] ^ d1
-		b0 = (x << 1u64) | (x >> 63u64)
-		x = src[7] ^ d2
-		b1 = (x << 6u64) | (x >> 58u64)
-		x = src[13] ^ d3
-		b2 = (x << 25u64) | (x >> 39u64)
-		x = src[19] ^ d4
-		b3 = (x << 8u64) | (x >> 56u64)
-		x = src[20] ^ d0
-		b4 = (x << 18u64) | (x >> 46u64)
+		b0 = bits.RotateLeft64(src[1] ^ d1, 1)
+		b1 = bits.RotateLeft64(src[7] ^ d2, 6)
+		b2 = bits.RotateLeft64(src[13] ^ d3, 25)
+		b3 = bits.RotateLeft64(src[19] ^ d4, 8)
+		b4 = bits.RotateLeft64(src[20] ^ d0, 18)
 		dst[10] = b0 ^ (~b1 & b2)
 		dst[11] = b1 ^ (~b2 & b3)
 		dst[12] = b2 ^ (~b3 & b4)
 		dst[13] = b3 ^ (~b4 & b0)
 		dst[14] = b4 ^ (~b0 & b1)
 
-		x = src[4] ^ d4
-		b0 = (x << 27u64) | (x >> 37u64)
-		x = src[5] ^ d0
-		b1 = (x << 36u64) | (x >> 28u64)
-		x = src[11] ^ d1
-		b2 = (x << 10u64) | (x >> 54u64)
-		x = src[17] ^ d2
-		b3 = (x << 15u64) | (x >> 49u64)
-		x = src[23] ^ d3
-		b4 = (x << 56u64) | (x >> 8u64)
+		b0 = bits.RotateLeft64(src[4] ^ d4, 27)
+		b1 = bits.RotateLeft64(src[5] ^ d0, 36)
+		b2 = bits.RotateLeft64(src[11] ^ d1, 10)
+		b3 = bits.RotateLeft64(src[17] ^ d2, 15)
+		b4 = bits.RotateLeft64(src[23] ^ d3, 56)
 		dst[15] = b0 ^ (~b1 & b2)
 		dst[16] = b1 ^ (~b2 & b3)
 		dst[17] = b2 ^ (~b3 & b4)
 		dst[18] = b3 ^ (~b4 & b0)
 		dst[19] = b4 ^ (~b0 & b1)
 
-		x = src[2] ^ d2
-		b0 = (x << 62u64) | (x >> 2u64)
-		x = src[8] ^ d3
-		b1 = (x << 55u64) | (x >> 9u64)
-		x = src[14] ^ d4
-		b2 = (x << 39u64) | (x >> 25u64)
-		x = src[15] ^ d0
-		b3 = (x << 41u64) | (x >> 23u64)
-		x = src[21] ^ d1
-		b4 = (x << 2u64) | (x >> 62u64)
+		b0 = bits.RotateLeft64(src[2] ^ d2, 62)
+		b1 = bits.RotateLeft64(src[8] ^ d3, 55)
+		b2 = bits.RotateLeft64(src[14] ^ d4, 39)
+		b3 = bits.RotateLeft64(src[15] ^ d0, 41)
+		b4 = bits.RotateLeft64(src[21] ^ d1, 2)
 		dst[20] = b0 ^ (~b1 & b2)
 		dst[21] = b1 ^ (~b2 & b3)
 		dst[22] = b2 ^ (~b3 & b4)
@@ -266,7 +242,7 @@ def KeccakSponge {
 		}
 	}
 
-	/// Absorbs `data` slice into the sponge using unaligned 64-bit word XORs when aligned to 8-byte lane boundaries.
+	/// Absorbs `data` slice into the sponge using full-block and unaligned 64-bit word XORs.
 	@NoGC
 	pub fun AbsorbSlice(var self, data: Slice[U8]) {
 		let n = data.Len()
@@ -274,19 +250,41 @@ def KeccakSponge {
 			return
 		}
 		fixed (data) {
-			// SAFETY: `data` is pinned by `fixed`; subtraction guards `n - i >= 8` keep all reads within `0..n`.
+			// SAFETY: `data` is pinned by `fixed`; subtraction guards `n - i >= rate` and `n - i >= 8` keep all reads within `0..n`.
 			unsafe {
 				let dp = data.AsPtr()
+				let rate = self.rate
+				let rateLanes = rate >> 3
 				var i: I64 = 0
+				if self.pos == 0 {
+					for n - i >= rate {
+						var lane: I64 = 0
+						for lane < rateLanes {
+							self.state[lane] = self.state[lane] ^ LoadU64LEPtr(dp, i + (lane << 3))
+							lane += 1
+						}
+						KeccakF1600(var self.state)
+						i += rate
+					}
+				}
 				for i < n {
 					if (self.pos & 7) == 0 && n - i >= 8 {
 						let lane = self.pos >> 3
 						self.state[lane] = self.state[lane] ^ LoadU64LEPtr(dp, i)
 						self.pos += 8
 						i += 8
-						if self.pos == self.rate {
+						if self.pos == rate {
 							KeccakF1600(var self.state)
 							self.pos = 0
+							for n - i >= rate {
+								var l: I64 = 0
+								for l < rateLanes {
+									self.state[l] = self.state[l] ^ LoadU64LEPtr(dp, i + (l << 3))
+									l += 1
+								}
+								KeccakF1600(var self.state)
+								i += rate
+							}
 						}
 					} else {
 						let lane = self.pos >> 3
@@ -294,7 +292,7 @@ def KeccakSponge {
 						self.state[lane] = self.state[lane] ^ ((dp[i] as U64) << shift)
 						self.pos += 1
 						i += 1
-						if self.pos == self.rate {
+						if self.pos == rate {
 							KeccakF1600(var self.state)
 							self.pos = 0
 						}

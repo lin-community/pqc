@@ -61,6 +61,7 @@ pub fun ZeroizeBytes(data: List[U8]) {
 	crypto.Zeroize(data.AsSlice())
 }
 
+// SAFETY: Caller guarantees `p` points to at least `count` writable `I64` entries.
 @NoGC
 @Unsafe
 fun ZeroizeI64Ptr(p: *I64, count: I64) {

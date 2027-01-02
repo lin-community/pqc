@@ -1,0 +1,195 @@
+//! NIST FIPS 204 ML-DSA block-buffered sampling and matrix/mask expansion helpers.
+
+import core.mem
+
+/// FIPS 204 Algorithm 29: SampleInBall(rho) via SHAKE256 into raw pointer `cp` (256 zeroed entries).
+// SAFETY: caller guarantees `cp` points to 256 zeroed writable `I64` entries.
+@NoGC
+unsafe fun MlDsaSampleInBallIntoPtr(tau: I64, rho: Slice[U8], cp: *I64) {
+	var sp = KeccakSponge.NewShake256()
+	sp.AbsorbSlice(rho)
+	sp.Finalize()
+
+	var buf: Array[U8, 136] = Array.Zero()
+	sp.SqueezeBlock136(var buf)
+	// SAFETY: `buf` has 136 bytes; caller guarantees `cp` points to 256 zeroed `I64`s.
+	unsafe {
+		var signBits = LoadU64LEPtr(buf.AsPtr(), 0)
+		var pos: I64 = 8
+		var i: I64 = 256 - tau
+		for i < 256 {
+			var j: I64 = 256
+			for j > i {
+				if pos == 136 {
+					sp.SqueezeBlock136(var buf)
+					pos = 0
+				}
+				j = buf[pos] as I64
+				pos += 1
+			}
+			cp[i] = cp[j]
+			cp[j] = if (signBits & 1u64) != 0u64 {
+				8380416
+			} else {
+				1
+			}
+			signBits = signBits >> 1u64
+			i += 1
+		}
+	}
+}
+
+/// FIPS 204 Algorithm 30: Block-buffered RejNTTPoly(rho || s || r) directly into raw pointer `ap` (256 entries).
+// SAFETY: caller guarantees `ap` points to 256 writable `I64` entries.
+@NoGC
+unsafe fun MlDsaRejNttPolyIntoPtr(rho: Slice[U8], s: U8, r: U8, ap: *I64) {
+	var sp = KeccakSponge.NewShake128()
+	sp.AbsorbSlice(rho)
+	sp.AbsorbByte(s)
+	sp.AbsorbByte(r)
+	sp.Finalize()
+
+	// SAFETY: POD 168-byte stack buffer fully overwritten by `SqueezeBlock168` before read.
+	var buf: Array[U8, 168] = unsafe mem.Uninit[Array[U8, 168]]()
+	var n: I64 = 0
+	// SAFETY: caller guarantees `ap` points to 256 writable `I64`s; `buf` has 168 bytes (56 triplets per block).
+	unsafe {
+		let bp = buf.AsPtr()
+		for n < 256 {
+			sp.SqueezeBlock168(var buf)
+			var pos: I64 = 0
+			for pos < 168 && n < 256 {
+				let b0 = bp[pos] as I64
+				let b1 = bp[pos + 1] as I64
+				let b2 = (bp[pos + 2] as I64) & 0x7F
+				let z = b0 | (b1 << 8) | (b2 << 16)
+				if z < MLDSA_Q {
+					ap[n] = z
+					n += 1
+				}
+				pos += 3
+			}
+		}
+	}
+}
+
+/// FIPS 204 Algorithm 31: Block-buffered RejBoundedPoly(rho' || le16(nonce)) directly into raw pointer `ap` (256 entries).
+// SAFETY: caller guarantees `ap` points to 256 writable `I64` entries.
+@NoGC
+unsafe fun MlDsaRejBoundedPolyIntoPtr(eta: I64, rhoPrime: Slice[U8], nonce: I64, ap: *I64) {
+	var sp = KeccakSponge.NewShake256()
+	sp.AbsorbSlice(rhoPrime)
+	sp.AbsorbByte((nonce & 0xFF) as U8)
+	sp.AbsorbByte(((nonce >> 8) & 0xFF) as U8)
+	sp.Finalize()
+
+	var buf: Array[U8, 136] = Array.Zero()
+	var n: I64 = 0
+	// SAFETY: caller guarantees `ap` points to 256 writable `I64`s; `buf` has 136 bytes.
+	unsafe {
+		let bp = buf.AsPtr()
+		for n < 256 {
+			sp.SqueezeBlock136(var buf)
+			var pos: I64 = 0
+			if eta == 2 {
+				for pos < 136 && n < 256 {
+					let z = bp[pos] as I64
+					let z0 = z & 0x0F
+					let z1 = z >> 4
+					if z0 < 15 {
+						ap[n] = 2 - z0 % 5
+						n += 1
+					}
+					if z1 < 15 && n < 256 {
+						ap[n] = 2 - z1 % 5
+						n += 1
+					}
+					pos += 1
+				}
+			} else {
+				for pos < 136 && n < 256 {
+					let z = bp[pos] as I64
+					let z0 = z & 0x0F
+					let z1 = z >> 4
+					if z0 < 9 {
+						ap[n] = 4 - z0
+						n += 1
+					}
+					if z1 < 9 && n < 256 {
+						ap[n] = 4 - z1
+						n += 1
+					}
+					pos += 1
+				}
+			}
+		}
+	}
+}
+
+/// Allocates an uninitialized `List[I64]` of length `n` in one single allocation (caller writes all entries before read).
+// SAFETY: `I64` is POD and `WithCapacity(n)` backs `n` elements; caller initializes all `0..n` before reading.
+unsafe fun UninitI64s(n: I64) -> List[I64] {
+	let out = List[I64].WithCapacity(n)
+	if n > 0 {
+		// SAFETY: `WithCapacity(n)` reserves `n` elements of POD `I64`; caller guarantees full initialization before read.
+		unsafe {
+			out.SetLen(n)
+		}
+	}
+	out
+}
+
+/// FIPS 204 Algorithm 32: ExpandA(rho) directly into raw pointer `mp` (`k * l * 256` entries).
+// SAFETY: caller guarantees `mp` points to `params.k * params.l * 256` writable `I64` entries.
+@NoGC
+unsafe fun MlDsaExpandAIntoPtr(params: MlDsaParams, rho: Slice[U8], mp: *I64) {
+	// SAFETY: caller guarantees `mp` has `params.k * params.l * 256` writable `I64` elements.
+	unsafe {
+		var r: I64 = 0
+		for r < params.k {
+			var s: I64 = 0
+			for s < params.l {
+				MlDsaRejNttPolyIntoPtr(rho, s as U8, r as U8, mp + ((r * params.l + s) << 8))
+				s += 1
+			}
+			r += 1
+		}
+	}
+}
+
+/// FIPS 204 Algorithm 32: ExpandA(rho) into a single flat `List[I64]` (`k * l * 256` elements).
+fun MlDsaExpandAFlatI64(params: MlDsaParams, rho: Slice[U8]) -> List[I64] {
+	// SAFETY: POD `I64` list; `MlDsaExpandAIntoPtr` writes every element `0..k*l*256` before return.
+	let mat = unsafe UninitI64s(params.k * params.l * 256)
+	fixed (mat) {
+		// SAFETY: `mat` is pinned by `fixed` with `k * l * 256` elements; every element is overwritten.
+		unsafe {
+			MlDsaExpandAIntoPtr(params, rho, mat.AsPtr())
+		}
+	}
+	mat
+}
+
+/// FIPS 204 Algorithm 34: Zero-alloc ExpandMask directly into raw pointer `yp` (`l * 256` entries).
+// SAFETY: caller guarantees `yp` points to `params.l * 256` writable `I64` entries.
+@NoGC
+unsafe fun MlDsaExpandMaskIntoPtr(params: MlDsaParams, rhoDoublePrime: Slice[U8], mu: I64, yp: *I64) {
+	let outLen = 32 * params.gamma1Bits
+	// SAFETY: POD 640-byte stack buffer; `buf[0..outLen]` is fully overwritten by `SqueezeInto` before read.
+	let buf: Array[U8, 640] = unsafe mem.Uninit[Array[U8, 640]]()
+	let bufSl = buf.AsSlice()[0..outLen]
+	var r: I64 = 0
+	for r < params.l {
+		let idx = mu + r
+		var sp = KeccakSponge.NewShake256()
+		sp.AbsorbSlice(rhoDoublePrime)
+		sp.AbsorbByte((idx & 0xFF) as U8)
+		sp.AbsorbByte(((idx >> 8) & 0xFF) as U8)
+		sp.SqueezeInto(bufSl)
+		// SAFETY: caller guarantees `yp` has `l * 256` writable `I64`s.
+		unsafe {
+			MlDsaBitUnpackModQIntoPtr(bufSl, 0, params.gamma1, params.gamma1Bits, yp + (r << 8))
+		}
+		r += 1
+	}
+}
