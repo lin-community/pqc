@@ -1,0 +1,323 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun CopyBytes(src: List[U8]) -> List[U8] {
+	SliceBytes(src, 0, src.Len())
+}
+
+fun FlipByteCopy(src: List[U8], idx: I64, mask: U8) -> List[U8] {
+	let out = CopyBytes(src)
+	out.Set(idx, out[idx] ^ mask)
+	out
+}
+
+@Test
+fun TestMlKemAllVariantsImplicitRejectionNegative(t: ^testing.Test) {
+	let variants = [MlKemParams.MlKem512(), MlKemParams.MlKem768(), MlKemParams.MlKem1024()]
+	var vIdx: I64 = 0
+	for vIdx < variants.Len() {
+		let ps = variants[vIdx]
+		let d = SeqBytes(0x10 + vIdx * 7, 32)
+		let z = SeqBytes(0x40 + vIdx * 11, 32)
+		let m = SeqBytes(0x70 + vIdx * 13, 32)
+		let kp = t.AssertOk(MlKemKeyGenInternal(ps, d, z))
+		let enc = t.AssertOk(MlKemEncapsInternal(ps, kp.ek, m))
+		let okSs = t.AssertOk(MlKemDecapsInternal(ps, kp.dk, enc.ciphertext))
+		t.Assert(EqualBytes(okSs, enc.sharedSecret), ps.name + ": valid decaps mismatch")
+
+		let positions: List[I64] = [0, 1, ps.ctSize / 2, ps.ctSize - 32, ps.ctSize - 1]
+		var prevRej: List[U8] = []
+		for pos in positions {
+			let badCt = FlipByteCopy(enc.ciphertext, pos, 0x01u8)
+			let rej1 = t.AssertOk(MlKemDecapsInternal(ps, kp.dk, badCt))
+			let rej2 = t.AssertOk(MlKemDecaps(ps, kp.dk, badCt))
+			let rejInto: Array[U8, 32] = Array.Zero()
+			t.AssertOk(MlKemDecapsInternalInto(ps, kp.dk.AsSlice(), badCt.AsSlice(), rejInto.AsSlice()))
+
+			t.Equal(rej1.Len(), 32)
+			t.Assert(EqualBytes(rej1, rej2), ps.name + ": implicit rejection must be deterministic")
+			t.Assert(EqualBytes(rej1, rejInto.AsSlice().ToList()), ps.name + ": Into implicit rejection parity")
+			t.Assert(!EqualBytes(rej1, enc.sharedSecret), ps.name + ": tampered ct must differ from valid ss")
+			let expected = Shake256(ConcatBytes(z, badCt), 32)
+			t.Assert(EqualBytes(rej1, expected), ps.name + ": must equal SHAKE256(z || ct_bad, 32)")
+			if prevRej.Len() == 32 {
+				t.Assert(!EqualBytes(rej1, prevRej), ps.name + ": distinct flips must yield distinct rejection keys")
+			}
+			prevRej = rej1
+		}
+
+		// Degenerate all-zero and all-0xFF ciphertexts must trigger clean deterministic implicit rejection.
+		for badCt in [ZeroBytes(ps.ctSize), RepeatByte(0xFFu8, ps.ctSize)] {
+			let r1 = t.AssertOk(MlKemDecaps(ps, kp.dk, badCt))
+			let r2 = t.AssertOk(MlKemDecaps(ps, kp.dk, badCt))
+			t.Assert(EqualBytes(r1, r2), ps.name + ": degenerate ct rejection must be deterministic")
+			t.Assert(!EqualBytes(r1, enc.sharedSecret), ps.name + ": degenerate ct must differ from valid ss")
+			t.Assert(EqualBytes(r1, Shake256(ConcatBytes(z, badCt), 32)), ps.name + ": degenerate ct J(z||c)")
+		}
+		vIdx += 1
+	}
+}
+
+@Test
+fun TestMlKemMalformedLengthsAndDkHashNegative(t: ^testing.Test) {
+	let p512 = MlKemParams.MlKem512()
+	let p768 = MlKemParams.MlKem768()
+	let p1024 = MlKemParams.MlKem1024()
+	let variants = [p512, p768, p1024]
+	let seed = RepeatByte(0x5Au8, 32)
+
+	for ps in variants {
+		let kp = t.AssertOk(MlKemKeyGenInternal(ps, seed, RepeatByte(0xA5u8, 32)))
+		let enc = t.AssertOk(MlKemEncapsInternal(ps, kp.ek, RepeatByte(0x3Cu8, 32)))
+
+		// Malformed / truncated / oversized ek, dk, ct
+		for badLen in [0, 1, ps.ekSize / 2, ps.ekSize - 1, ps.ekSize + 1, ps.ekSize + 32] {
+			t.Equal(t.AssertErr(MlKemEncaps(ps, ZeroBytes(badLen))).kind, .InvalidKey)
+			t.Equal(t.AssertErr(MlKemEncapsInternal(ps, ZeroBytes(badLen), seed)).kind, .InvalidKey)
+		}
+		for badLen in [0, 1, ps.dkSize / 2, ps.dkSize - 1, ps.dkSize + 1, ps.dkSize + 32] {
+			t.Equal(t.AssertErr(MlKemDecaps(ps, ZeroBytes(badLen), enc.ciphertext)).kind, .InvalidKey)
+		}
+		for badLen in [0, 1, ps.ctSize / 2, ps.ctSize - 1, ps.ctSize + 1, ps.ctSize + 32] {
+			t.Equal(t.AssertErr(MlKemDecaps(ps, kp.dk, ZeroBytes(badLen))).kind, .InvalidCiphertext)
+		}
+
+		// Invalid seed lengths
+		for badSeedLen in [0, 31, 33] {
+			t.Equal(t.AssertErr(MlKemKeyGenInternal(ps, ZeroBytes(badSeedLen), seed)).kind, .InvalidInput)
+			t.Equal(t.AssertErr(MlKemKeyGenInternal(ps, seed, ZeroBytes(badSeedLen))).kind, .InvalidInput)
+			t.Equal(t.AssertErr(MlKemEncapsInternal(ps, kp.ek, ZeroBytes(badSeedLen))).kind, .InvalidInput)
+		}
+
+		// FIPS 203 Section 7.3 H(ek) == h hash integrity check on dk
+		let ekOff = 384 * ps.k
+		let hOff = ekOff + ps.ekSize
+		let badDkEk = FlipByteCopy(kp.dk, ekOff, 0x01u8)
+		let badDkHash = FlipByteCopy(kp.dk, hOff, 0x80u8)
+		t.Equal(t.AssertErr(MlKemDecaps(ps, badDkEk, enc.ciphertext)).kind, .InvalidKey)
+		t.Equal(t.AssertErr(MlKemDecaps(ps, badDkHash, enc.ciphertext)).kind, .InvalidKey)
+	}
+
+	// Cross-parameter-set misuse must fail cleanly
+	let kp512 = t.AssertOk(MlKemKeyGenInternal(p512, seed, seed))
+	let kp768 = t.AssertOk(MlKemKeyGenInternal(p768, seed, seed))
+	let kp1024 = t.AssertOk(MlKemKeyGenInternal(p1024, seed, seed))
+	t.Equal(t.AssertErr(MlKemEncaps(p768, kp512.ek)).kind, .InvalidKey)
+	t.Equal(t.AssertErr(MlKemEncaps(p1024, kp768.ek)).kind, .InvalidKey)
+	t.Equal(t.AssertErr(MlKemEncaps(p512, kp1024.ek)).kind, .InvalidKey)
+}
+
+@Test
+fun TestMlKemNonCanonicalCoefficientEncodingsNegative(t: ^testing.Test) {
+	let variants = [MlKemParams.MlKem512(), MlKemParams.MlKem768(), MlKemParams.MlKem1024()]
+	let seed = RepeatByte(0x22u8, 32)
+	let m = RepeatByte(0x33u8, 32)
+
+	for ps in variants {
+		let kp = t.AssertOk(MlKemKeyGenInternal(ps, seed, seed))
+		let tHatBytes = 384 * ps.k
+		let tripletOffsets: List[I64] = [0, 384 * (ps.k / 2), tHatBytes - 3]
+		let ctBuf = ZeroBytes(ps.ctSize)
+		let ssBuf = ZeroBytes(32)
+
+		for off in tripletOffsets {
+			// Exact non-canonical boundary c0 = q = 3329 (0xD01)
+			let badC0Min = CopyBytes(kp.ek)
+			badC0Min.Set(off, 0x01u8)
+			badC0Min.Set(off + 1, (badC0Min[off + 1] & 0xF0u8) | 0x0Du8)
+			t.Equal(t.AssertErr(MlKemEncapsInternal(ps, badC0Min, m)).kind, .InvalidKey)
+			t.Equal(
+				t.AssertErr(MlKemEncapsInternalInto(ps, badC0Min.AsSlice(), m.AsSlice(), ctBuf.AsSlice(), ssBuf.AsSlice())).kind,
+				.InvalidKey,
+			)
+
+			// Exact non-canonical boundary c1 = q = 3329 (0xD01)
+			let badC1Min = CopyBytes(kp.ek)
+			badC1Min.Set(off + 1, (badC1Min[off + 1] & 0x0Fu8) | 0x10u8)
+			badC1Min.Set(off + 2, 0xD0u8)
+			t.Equal(t.AssertErr(MlKemEncapsInternal(ps, badC1Min, m)).kind, .InvalidKey)
+
+			// Max 12-bit non-canonical values c0 = 4095, c1 = 4095 (0xFFF)
+			let badMax = CopyBytes(kp.ek)
+			badMax.Set(off, 0xFFu8)
+			badMax.Set(off + 1, 0xFFu8)
+			badMax.Set(off + 2, 0xFFu8)
+			t.Equal(t.AssertErr(MlKemEncapsInternal(ps, badMax, m)).kind, .InvalidKey)
+		}
+
+		// Boundary sanity: c0 = 3328 (q - 1 = 0xD00) and arbitrary trailing rho bytes remain valid.
+		let validBoundary = CopyBytes(kp.ek)
+		validBoundary.Set(0, 0x00u8)
+		validBoundary.Set(1, (validBoundary[1] & 0xF0u8) | 0x0Du8)
+		validBoundary.Set(tHatBytes, 0xFFu8)
+		validBoundary.Set(tHatBytes + 31, 0xFFu8)
+		let okEnc = t.AssertOk(MlKemEncapsInternal(ps, validBoundary, m))
+		t.Equal(okEnc.ciphertext.Len(), ps.ctSize)
+		t.Equal(okEnc.sharedSecret.Len(), 32)
+	}
+}
+
+@Test
+fun TestMlDsaAllVariantsTamperedSigMsgCtxPkNegative(t: ^testing.Test) {
+	let variants = [MlDsaParams.MlDsa44(), MlDsaParams.MlDsa65(), MlDsaParams.MlDsa87()]
+	let msg = StringToBytes("fips-204-negative-security-regression-message")
+	let ctx = StringToBytes("ctx-domain-v1")
+	let maxCtx = RepeatByte(0x61u8, 255)
+
+	var vIdx: I64 = 0
+	for vIdx < variants.Len() {
+		let ds = variants[vIdx]
+		let kp = t.AssertOk(MlDsaKeyGenInternal(ds, SeqBytes(0x30 + vIdx * 19, 32)))
+		let sig = t.AssertOk(MlDsaSignDeterministic(ds, kp.sk, msg, ctx))
+		t.Assert(t.AssertOk(MlDsaVerify(ds, kp.pk, msg, sig, ctx)), ds.name + ": valid sig must verify")
+		t.Assert(
+			t.AssertOk(MlDsaVerifySlice(ds, kp.pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), ctx.AsSlice())),
+			ds.name + ": valid slice verify",
+		)
+
+		// Boundary: 255-byte context must succeed
+		let sigMaxCtx = t.AssertOk(MlDsaSignDeterministic(ds, kp.sk, msg, maxCtx))
+		t.Assert(t.AssertOk(MlDsaVerify(ds, kp.pk, msg, sigMaxCtx, maxCtx)), ds.name + ": 255B ctx must verify")
+
+		// Tampered signatures across cTilde, z-vector, and hint trailer
+		for pos in [0, ds.lambdaBytes - 1, ds.lambdaBytes, ds.sigSize / 2, ds.sigSize - 1] {
+			let badSig = FlipByteCopy(sig, pos, 0x01u8)
+			t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badSig, ctx)), ds.name + ": tampered sig must fail")
+		}
+
+		// Non-canonical hint encodings in signature trailer
+		let hintOff = ds.lambdaBytes + ds.l * 32 * ds.gamma1Bits
+		// (a) limit > omega
+		let badHintLimit = CopyBytes(sig)
+		badHintLimit.Set(hintOff + ds.omega, (ds.omega + 1) as U8)
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badHintLimit, ctx)), ds.name + ": hint limit > omega")
+		// (b) non-monotonic limit (limit[0] = 2, limit[1] = 1)
+		let badHintMono = CopyBytes(sig)
+		var hi: I64 = 0
+		for hi < ds.omega + ds.k {
+			badHintMono.Set(hintOff + hi, 0u8)
+			hi += 1
+		}
+		badHintMono.Set(hintOff, 1u8)
+		badHintMono.Set(hintOff + 1, 2u8)
+		badHintMono.Set(hintOff + ds.omega, 2u8)
+		badHintMono.Set(hintOff + ds.omega + 1, 1u8)
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badHintMono, ctx)), ds.name + ": non-monotonic hint limit")
+		// (c) duplicate hint index (not strictly increasing)
+		let badHintDup = CopyBytes(sig)
+		hi = 0
+		for hi < ds.omega + ds.k {
+			badHintDup.Set(hintOff + hi, 0u8)
+			hi += 1
+		}
+		badHintDup.Set(hintOff, 5u8)
+		badHintDup.Set(hintOff + 1, 5u8)
+		hi = 0
+		for hi < ds.k {
+			badHintDup.Set(hintOff + ds.omega + hi, 2u8)
+			hi += 1
+		}
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badHintDup, ctx)), ds.name + ": duplicate hint index")
+		// (d) non-zero padding byte in unused hint slot
+		let badHintPad = CopyBytes(sig)
+		hi = 0
+		for hi < ds.omega + ds.k {
+			badHintPad.Set(hintOff + hi, 0u8)
+			hi += 1
+		}
+		badHintPad.Set(hintOff + ds.omega - 1, 1u8)
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badHintPad, ctx)), ds.name + ": non-zero hint padding")
+
+		// Out-of-bounds z norm (raw 0 decodes to gamma1 >= gamma1 - beta)
+		let badZNorm = CopyBytes(sig)
+		badZNorm.Set(ds.lambdaBytes, 0u8)
+		badZNorm.Set(ds.lambdaBytes + 1, 0u8)
+		badZNorm.Set(ds.lambdaBytes + 2, 0u8)
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, badZNorm, ctx)), ds.name + ": out-of-range z norm")
+
+		// Tampered message
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, FlipByteCopy(msg, 0, 0x01u8), sig, ctx)))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, ConcatBytes(msg, [0x00u8]), sig, ctx)))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, SliceBytes(msg, 0, msg.Len() - 1), sig, ctx)))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, [], sig, ctx)))
+
+		// Tampered context
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, sig, FlipByteCopy(ctx, 0, 0x01u8))))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, sig, [])))
+		t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, sig, ConcatBytes(ctx, [0x00u8]))))
+
+		// Tampered public key (rho, first t1 byte, last t1 byte)
+		for pos in [0, 32, ds.pkSize - 1] {
+			let badPk = FlipByteCopy(kp.pk, pos, 0x01u8)
+			t.Assert(!t.AssertOk(MlDsaVerify(ds, badPk, msg, sig, ctx)), ds.name + ": tampered pk must fail")
+		}
+		vIdx += 1
+	}
+}
+
+@Test
+fun TestMlDsaMalformedLengthsAndCorruptedSkNegative(t: ^testing.Test) {
+	let d44 = MlDsaParams.MlDsa44()
+	let d65 = MlDsaParams.MlDsa65()
+	let d87 = MlDsaParams.MlDsa87()
+	let variants = [d44, d65, d87]
+	let msg = StringToBytes("len-check-msg")
+	let ctx = StringToBytes("ctx")
+	let overCtx = RepeatByte(0x7Au8, 256)
+	let zeroRnd = ZeroBytes(32)
+
+	for ds in variants {
+		let kp = t.AssertOk(MlDsaKeyGenInternal(ds, RepeatByte(0x55u8, 32)))
+		let sig = t.AssertOk(MlDsaSignDeterministic(ds, kp.sk, msg, ctx))
+
+		// Truncated / empty / oversized pk & sig -> verify returns Ok(false) cleanly
+		for badLen in [0, 1, ds.pkSize - 1, ds.pkSize + 1, ds.pkSize + 32] {
+			t.Assert(!t.AssertOk(MlDsaVerify(ds, ZeroBytes(badLen), msg, sig, ctx)))
+			t.Assert(!t.AssertOk(MlDsaVerifySlice(ds, ZeroBytes(badLen).AsSlice(), msg.AsSlice(), sig.AsSlice(), ctx.AsSlice())))
+		}
+		for badLen in [0, 1, ds.sigSize - 1, ds.sigSize + 1, ds.sigSize + 32] {
+			t.Assert(!t.AssertOk(MlDsaVerify(ds, kp.pk, msg, ZeroBytes(badLen), ctx)))
+			t.Assert(!t.AssertOk(MlDsaVerifySlice(ds, kp.pk.AsSlice(), msg.AsSlice(), ZeroBytes(badLen).AsSlice(), ctx.AsSlice())))
+		}
+		// Truncated / empty / oversized sk -> sign returns Err(InvalidKey)
+		for badLen in [0, 1, ds.skSize - 1, ds.skSize + 1, ds.skSize + 32] {
+			t.Equal(t.AssertErr(MlDsaSign(ds, ZeroBytes(badLen), msg, ctx)).kind, .InvalidKey)
+			t.Equal(t.AssertErr(MlDsaSignDeterministic(ds, ZeroBytes(badLen), msg, ctx)).kind, .InvalidKey)
+			t.Equal(t.AssertErr(MlDsaSignInternal(ds, ZeroBytes(badLen), msg, zeroRnd)).kind, .InvalidKey)
+		}
+		// Invalid xi / rnd lengths -> InvalidInput
+		for badSeedLen in [0, 31, 33] {
+			t.Equal(t.AssertErr(MlDsaKeyGenInternal(ds, ZeroBytes(badSeedLen))).kind, .InvalidInput)
+			t.Equal(t.AssertErr(MlDsaSignInternal(ds, kp.sk, msg, ZeroBytes(badSeedLen))).kind, .InvalidInput)
+		}
+		// Context > 255 bytes -> LimitExceeded across all context-taking APIs
+		t.Equal(t.AssertErr(MlDsaBuildMPrime(msg, overCtx)).kind, .LimitExceeded)
+		t.Equal(t.AssertErr(MlDsaSign(ds, kp.sk, msg, overCtx)).kind, .LimitExceeded)
+		t.Equal(t.AssertErr(MlDsaSignDeterministic(ds, kp.sk, msg, overCtx)).kind, .LimitExceeded)
+		t.Equal(t.AssertErr(MlDsaVerify(ds, kp.pk, msg, sig, overCtx)).kind, .LimitExceeded)
+		t.Equal(
+			t.AssertErr(MlDsaVerifySlice(ds, kp.pk.AsSlice(), msg.AsSlice(), sig.AsSlice(), overCtx.AsSlice())).kind,
+			.LimitExceeded,
+		)
+
+		// Corrupted sk with out-of-range s1 and s2 coefficients (> 2 * eta) -> InvalidKey
+		let badSkS1 = CopyBytes(kp.sk)
+		badSkS1.Set(128, 0xFFu8)
+		t.Equal(t.AssertErr(MlDsaSignDeterministic(ds, badSkS1, msg, ctx)).kind, .InvalidKey)
+		let s2Off = 128 + ds.l * 32 * ds.etaBits
+		let badSkS2 = CopyBytes(kp.sk)
+		badSkS2.Set(s2Off, 0xFFu8)
+		t.Equal(t.AssertErr(MlDsaSignDeterministic(ds, badSkS2, msg, ctx)).kind, .InvalidKey)
+	}
+
+	// Cross-parameter-set misuse
+	let kp44 = t.AssertOk(MlDsaKeyGenInternal(d44, RepeatByte(0x11u8, 32)))
+	let kp65 = t.AssertOk(MlDsaKeyGenInternal(d65, RepeatByte(0x22u8, 32)))
+	let kp87 = t.AssertOk(MlDsaKeyGenInternal(d87, RepeatByte(0x33u8, 32)))
+	let sig44 = t.AssertOk(MlDsaSignDeterministic(d44, kp44.sk, msg, ctx))
+	t.Assert(!t.AssertOk(MlDsaVerify(d65, kp44.pk, msg, sig44, ctx)))
+	t.Assert(!t.AssertOk(MlDsaVerify(d65, kp65.pk, msg, sig44, ctx)))
+	t.Equal(t.AssertErr(MlDsaSignDeterministic(d87, kp65.sk, msg, ctx)).kind, .InvalidKey)
+	t.Equal(t.AssertErr(MlDsaSignDeterministic(d44, kp87.sk, msg, ctx)).kind, .InvalidKey)
+}

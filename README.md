@@ -32,7 +32,7 @@ All algorithms are cross-verified bit-for-bit against independent NIST FIPS 202 
 
 ```toml
 [dependencies]
-"lin-community/pqc" = "0.2.1"
+"lin-community/pqc" = "0.2.7"
 ```
 
 Requires Lin `>=0.22.0` (uses `0.22` stdlib hex/rand helpers).
@@ -183,21 +183,21 @@ pub fun Main() -> I64 {
 
 ## Performance Baselines
 
-Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0-rc.1` (`lin bench --opt speed --samples 5 --time 300ms .`):
+Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0` (`lin bench --opt speed --samples 5 --time 300ms .`, `v0.2.7`):
 
-| Benchmark | `0.2.2` Baseline | `0.2.3` Optimized | Speedup | Allocs (`0.2.3`) |
+| Benchmark | Median | Mean | Throughput | Alloc / op |
 | --- | ---: | ---: | ---: | ---: |
-| `BenchMlKem768KeyGen` | 135.6 us (4.2 KB / 4) | **98.2 us (34.8 MB/s)** | **1.38×** | 4.0 KB / 4 |
-| `BenchMlKem768KeyGenInto` | 135.6 us *(vs `KeyGen`)* | **97.3 us (35.1 MB/s)** | **1.39×** | **0 B / 0** |
-| `BenchMlKem768Encaps` | 151.2 us (1.6 KB / 5) | **110.0 us (9.7 MB/s)** | **1.37×** | 1.3 KB / 4 |
-| `BenchMlKem768EncapsInto` | 151.2 us *(vs `Encaps`)* | **109.9 us (9.7 MB/s)** | **1.38×** | **0 B / 0** |
-| `BenchMlKem768Decaps` | 199.0 us (0 B / 0) | **150.2 us (7.1 MB/s)** | **1.32×** | **0 B / 0** |
-| `BenchMlKem768DecapsInto` | 199.0 us *(vs `Decaps`)* | **149.8 us (7.1 MB/s)** | **1.33×** | **0 B / 0** |
-| `BenchMlDsa65Sign` | 1.6 ms (152.3 KB / 10) | **1.2 ms (2.8 MB/s)** | **1.33×** | 152.3 KB / 10 |
-| `BenchMlDsa65Verify` | 446.0 us (0 B / 0) | **347.9 us (9.2 MB/s)** | **1.28×** | **0 B / 0** |
-| `BenchSha3_256_1KB` | — | **8.5 us (115.0 MB/s)** | — | **0 B / 0** |
+| `BenchMlKem768KeyGen` | **111.6 us** | 112.8 us | 30.6 MB/s | 4.1 KB / 4 |
+| `BenchMlKem768KeyGenInto` | **114.5 us** | 115.1 us | 29.9 MB/s | **0 B / 0** |
+| `BenchMlKem768Encaps` | **124.8 us** | 124.8 us | 8.6 MB/s | 1.3 KB / 4 |
+| `BenchMlKem768EncapsInto` | **127.9 us** | 128.0 us | 8.4 MB/s | **0 B / 0** |
+| `BenchMlKem768Decaps` | **168.5 us** | 168.2 us | 6.3 MB/s | **0 B / 0** |
+| `BenchMlKem768DecapsInto` | **183.2 us** | 182.1 us | 5.8 MB/s | **0 B / 0** |
+| `BenchMlDsa65Sign` | **1.3 ms** | 1.3 ms | 2.5 MB/s | 130.1 KB / 4 |
+| `BenchMlDsa65Verify` | **403.3 us** | 414.1 us | 7.9 MB/s | **0 B / 0** |
+| `BenchSha3_256_1KB` | **10.3 us** | 10.3 us | 95.0 MB/s | **0 B / 0** |
 
-*`0.2.3` optimizations: register-minimal ping-pong Keccak-f[1600] rounds with inline rotations (~1.8× faster permutation), lazy signed Montgomery NTT/InvNTT + fused `MlDsaNttToMontPtr` + lazy `MlDsaMulAccumMontLazyPtr`, `mem.Uninit` stack scratch buffers, 8×-unrolled volatile `ZeroizeI64Ptr`, and zero-alloc `*Into` / `MlDsaVerifySlice` APIs.*
+*Optimizations include register-minimal ping-pong Keccak-f[1600] rounds with inline rotations, lazy signed Montgomery NTT/InvNTT + fused `MlDsaNttToMontPtr` + lazy `MlDsaMulAccumMontLazyPtr`, `mem.Uninit` stack scratch buffers, 8×-unrolled volatile `ZeroizeI64Ptr`, and zero-alloc `*Into` / `MlDsaVerifySlice` APIs.*
 
 ## Known Limitations
 
